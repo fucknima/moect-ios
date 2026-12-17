@@ -5,17 +5,23 @@ License: GPL-3.0-or-later (see LICENSE)
 Third-party notices
 -------------------
 
-worse_query
-  https://github.com/forcequitOS/worse_query
-  Copyright (C) 2026 Taj C (forcequit)
-  License: GPL-3.0. Files under Bridge/worse_query.*, Bridge/pathleak.*,
-  Bridge/blob_swap.* and Bridge/bookmark.* come from worse_query (or were
-  derived from it, as noted in their headers).
+WCLab
+  https://github.com/huami1314/WCLab
+  Copyright (C) 2026 huamidev
+  License: GPL-3.0. Bridge/WCHotd0g.h and Bridge/WCHotd0g.m come from WCLab
+  (the hotd0g channel implementation, with only the log notification name
+  changed).
 
-WorseFiles (bridge helpers)
-  https://github.com/kestrel/worsefiles-ios
-  License: GPL-3.0. Bridge/WFAppGroups.*, Bridge/WFInstalledApps.* and the
-  sandbox broker / locator patterns are adapted from WorseFiles.
+hotd0g
+  https://github.com/lostfnm/hotd0g
+  Copyright (C) 2026 lostfnm
+  License: GPL-3.0. Original research for the hotd0g channel.
+
+blobswap
+  https://github.com/rooootdev/blobswap
+  Copyright (C) 2026 rooootdev
+  License: GPL-3.0. Bootstrap approach for a real File Provider identifier,
+  referenced by WCLab's hotd0g implementation.
 
 Moect (inspiration and schema notes)
   https://github.com/mofan6/Moect

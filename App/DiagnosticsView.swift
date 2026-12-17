@@ -9,16 +9,15 @@ struct DiagnosticsView: View {
     @EnvironmentObject private var app: AppModel
     @State private var logText = ""
     @State private var logFileURL: URL?
+    @State private var hotd0gDiagnostics = ""
 
     var body: some View {
         List {
             Section("运行环境") {
                 InfoRow(title: "系统版本", value: app.systemVersion)
-                InfoRow(title: "App Group（生效）", value: app.appGroupSnapshot.active)
-                InfoRow(title: "App Group（签名）", value: app.appGroupSnapshot.groups.joined(separator: ", "))
-                InfoRow(title: "App Group（可访问）", value: app.appGroupSnapshot.accessible.joined(separator: ", "))
-                InfoRow(title: "blobswap 根", value: BlobswapSupport.activeRoots.isEmpty ? "无" : BlobswapSupport.activeRoots.joined(separator: "\n"))
-                InfoRow(title: "worse_query 句柄数", value: "\(SandboxBroker.shared.count)")
+                InfoRow(title: "hotd0g 可达", value: app.hotd0gReachText)
+                InfoRow(title: "授权句柄", value: SandboxBroker.shared.summary)
+                InfoRow(title: "hotd0g 诊断", value: hotd0gDiagnostics.isEmpty ? "读取中…" : hotd0gDiagnostics)
             }
 
             Section("微信") {
@@ -29,7 +28,7 @@ struct DiagnosticsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(account.displayName)
                             .font(.subheadline.weight(.medium))
-                        Text(account.id + (account.isPlainDatabase ? " · 明文 MM.sqlite" : " · 已加密"))
+                        Text(account.folderHash + (account.isPlainDatabase ? " · 明文 MM.sqlite" : " · 已加密"))
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
@@ -88,6 +87,10 @@ struct DiagnosticsView: View {
         .task {
             logText = Log.exportText
             logFileURL = Log.exportFileURL()
+            let diagnostics = await Task.detached(priority: .utility) {
+                WCHotd0gDiagnostics()
+            }.value
+            hotd0gDiagnostics = diagnostics
         }
         .refreshable {
             logText = Log.exportText

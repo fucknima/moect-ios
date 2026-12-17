@@ -85,7 +85,7 @@ struct HomeView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("连接微信")
                                 .font(.headline)
-                            Text("通过 worse_query 找到微信数据容器并读取会话")
+                            Text("通过 hotd0g 找到微信数据容器并读取会话")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -101,7 +101,7 @@ struct HomeView: View {
                 }
                 .padding(.vertical, 4)
             } footer: {
-                Text("需要包含 App Group 的签名，且系统为 iOS 26 / 27。已安装的微信会被读取，不会修改其数据。")
+                Text("不需要 App Group。hotd0g 只读地取得微信容器访问权，不修改微信数据。")
             }
 
         case .locating:

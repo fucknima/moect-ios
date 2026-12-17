@@ -157,7 +157,7 @@ enum PlainExporters {
                 "wxid": account.wxid ?? "",
                 "nickname": account.nickname ?? "",
                 "alias": account.aliasName ?? "",
-                "folder": account.id,
+                "folder": account.folderHash,
             ],
             "filter": [
                 "start": startValue,

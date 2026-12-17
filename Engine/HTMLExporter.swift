@@ -119,7 +119,7 @@ enum HTMLExporter {
             """
         }
         let accountName = escapeHTML(account.displayName)
-        let wxid = escapeHTML(account.wxid ?? account.id)
+        let wxid = escapeHTML(account.wxid ?? account.folderHash)
         return """
         <!doctype html>
         <html lang="zh-CN">
@@ -374,7 +374,7 @@ enum HTMLExporter {
         // Avatar
         let avatarHash: String
         if message.isOutgoing {
-            let wxid = account.wxid ?? account.id
+            let wxid = account.wxid ?? account.folderHash
             avatarHash = md5Hex(wxid)
         } else if session.isGroup, let senderId = message.senderId {
             avatarHash = md5Hex(senderId)
@@ -384,7 +384,7 @@ enum HTMLExporter {
         var avatarHTML: String
         if options.includeAvatars {
             let path = MediaResolver.avatarPath(documentsPath: account.documentsPath,
-                                                accountHash: account.id,
+                                                accountHash: account.folderHash,
                                                 shareRoot: store.shareRoot,
                                                 contactHash: avatarHash)
             if let path, let relative = collector.copyAvatar(source: path, hash: avatarHash) {

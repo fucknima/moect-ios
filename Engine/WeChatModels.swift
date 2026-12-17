@@ -8,8 +8,10 @@ import Foundation
 // MARK: - Account
 
 struct WeChatAccount: Identifiable, Hashable {
-    let id: String              // folder name under Documents/ (32-hex hash)
-    let documentsPath: String   // .../Documents/<id>
+    let id: String              // unique across WeChat containers: "<containerTag>-<folderHash>"
+    let containerTag: String    // first 8 chars of the WeChat container UUID
+    let folderHash: String      // folder name under Documents/ (32-hex hash)
+    let documentsPath: String   // .../Documents/<folderHash>
     let containerPath: String   // .../Data/Application/<UUID>
     var wxid: String?
     var nickname: String?
@@ -25,7 +27,7 @@ struct WeChatAccount: Identifiable, Hashable {
         if let nickname, !nickname.isEmpty { return nickname }
         if let aliasName, !aliasName.isEmpty { return aliasName }
         if let wxid, !wxid.isEmpty { return wxid }
-        return id
+        return folderHash
     }
 
     var secondaryLine: String {
@@ -33,6 +35,7 @@ struct WeChatAccount: Identifiable, Hashable {
         if let wxid, !wxid.isEmpty { parts.append(wxid) }
         if let aliasName, !aliasName.isEmpty, aliasName != wxid { parts.append("微信号 \(aliasName)") }
         if let wechatVersion, !wechatVersion.isEmpty { parts.append("微信 \(wechatVersion)") }
+        if !containerTag.isEmpty { parts.append("容器 \(containerTag)") }
         if !isPlainDatabase { parts.append("数据库已加密") }
         return parts.joined(separator: " · ")
     }

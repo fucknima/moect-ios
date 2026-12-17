@@ -48,12 +48,6 @@ enum ExportFormat: String, CaseIterable, Identifiable, Codable {
 }
 
 enum AppSettings {
-    static let defaultGroupID = "group.com.kestrel.moect"
-
-    // Never a user-editable preference: the group is whatever the signer
-    // actually granted. SandboxBroker and WeChatLocator ask this every time.
-    static var appGroupID: String { AppGroupResolver.active }
-
     static var hasSeenIntro: Bool {
         get { UserDefaults.standard.bool(forKey: SettingsKey.hasSeenIntro) }
         set { UserDefaults.standard.set(newValue, forKey: SettingsKey.hasSeenIntro) }

@@ -172,24 +172,17 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var appGroupSnapshot: AppGroupSnapshot {
-        AppGroupResolver.snapshot()
-    }
-
     var systemVersion: String {
         let version = ProcessInfo.processInfo.operatingSystemVersion
         return "iOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
     }
 
-    var escapeSupported: Bool {
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26
+    /// hotd0g reaches /private/var/mobile/Containers and /private/var/mobile/Media.
+    var hotd0gReachable: Bool {
+        WCHotd0gCanReach(WeChatLocator.containersRoot)
     }
 
-    var escapeWindowText: String {
-        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-        if major >= 26 {
-            return "worse_query 面向 iOS 26 与 27；当前 iOS \(major)。"
-        }
-        return "当前 iOS \(major)，低于 worse_query 的适用范围（26 / 27）。"
+    var hotd0gReachText: String {
+        hotd0gReachable ? "可达 /private/var/mobile/Containers" : "当前路径不在 hotd0g 可达范围"
     }
 }

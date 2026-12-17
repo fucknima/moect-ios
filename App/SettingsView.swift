@@ -38,14 +38,10 @@ struct SettingsView: View {
         List {
             Section("环境") {
                 InfoRow(title: "系统", value: app.systemVersion)
-                InfoRow(title: "App Group",
-                        value: app.appGroupSnapshot.hasAccessible
-                            ? app.appGroupSnapshot.active
-                            : "不可用（签名未授权 App Group）")
-                InfoRow(title: "worse_query", value: app.escapeSupported ? "系统在支持范围内（iOS 26+）" : app.escapeWindowText)
+                InfoRow(title: "hotd0g 通道", value: app.hotd0gReachText)
                 InfoRow(title: "微信容器", value: app.containerPath ?? "尚未连接")
                 InfoRow(title: "微信共享目录", value: app.shareRoot ?? "未定位（头像使用占位图）")
-                InfoRow(title: "blobswap", value: BlobswapSupport.activeRoots.isEmpty ? "未获得根授权，使用 worse_query 逐路径授权" : "已获得 \(BlobswapSupport.activeRoots.count) 个根")
+                InfoRow(title: "授权句柄", value: "\(SandboxBroker.shared.count) 个")
             }
 
             Section("微信账号") {
@@ -64,7 +60,7 @@ struct SettingsView: View {
                                     Text(account.displayName)
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(.primary)
-                                    Text(account.secondaryLine.isEmpty ? account.id : account.secondaryLine)
+                                    Text(account.secondaryLine.isEmpty ? account.folderHash : account.secondaryLine)
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(2)
@@ -103,7 +99,7 @@ struct SettingsView: View {
 
             Section("关于") {
                 InfoRow(title: "版本", value: version, mono: false)
-                Text("Moect iOS 在 iPhone 上读取、预览并导出自有微信聊天记录为离线归档。容器访问使用 worse_query（GPL-3.0），界面与解析实现独立编写。仅用于导出自己的数据。")
+                Text("Moect iOS 在 iPhone 上读取、预览并导出自有微信聊天记录为离线归档。容器访问使用 hotd0g（GPL-3.0，来自 WCLab / lostfnm 的 hotd0g），不需要 App Group，界面与解析实现独立编写。仅用于导出自己的数据。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

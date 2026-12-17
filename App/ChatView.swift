@@ -300,7 +300,7 @@ struct MessageBubble: View {
         if message.isOutgoing { return store.accountAvatarPath() }
         if session.isGroup, let senderId = message.senderId {
             return MediaResolver.avatarPath(documentsPath: store.account.documentsPath,
-                                            accountHash: store.account.id,
+                                            accountHash: store.account.folderHash,
                                             shareRoot: store.shareRoot,
                                             contactHash: md5Hex(senderId))
         }

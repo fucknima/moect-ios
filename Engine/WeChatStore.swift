@@ -45,7 +45,7 @@ final class WeChatAccountStore {
     init(account: WeChatAccount, shareRoot: String?) {
         self.account = account
         self.shareRoot = shareRoot
-        self.accountHash = account.id
+        self.accountHash = account.folderHash
         let unique = account.id + "-" + String(UUID().uuidString.prefix(8))
         self.snapshotDir = AppSettings.snapshotsURL.appendingPathComponent(unique, isDirectory: true).path
         self.messagePath = PathTool.join(snapshotDir, "DB/MM.sqlite")

@@ -2,68 +2,45 @@
 //  SandboxBroker.swift
 //  Moect
 //
-//  Handle pool around worse_query(). One consumed extension is enough for a
-//  directory and everything under it, and a few are kept around so probing
-//  neighbouring containers does not pay for a container query every time.
+//  Container access through hotd0g (WCLab's default channel): siriactionsd
+//  resolves a forged File Provider bookmark and hands back a sandbox
+//  extension for the requested path under /private/var/mobile/Containers or
+//  /private/var/mobile/Media. No App Group, no worse_query.
 //
-//  Two lessons from the device (1.0.2):
-//    * The pool used to evict the WeChat container handle while probing App
-//      Group containers. Root keys can now be pinned so they never get
-//      dropped.
-//    * A re-consume after churn can fail transiently. `ensureAccess` checks
-//      whether the probe path is readable right now and retries a fresh
-//      consume (dropping the stale handle first) instead of trusting the
-//      cached entry.
-//
-//  Adapted from WorseFiles, GPL-3.0.
+//  The broker caches granted handles per path, pins the roots we keep using
+//  (Containers tree, WeChat containers, the WeChat App Group container) and
+//  re-grants with a real read probe when a handle goes stale.
 //
 
 import Foundation
+import Darwin
 
 enum SandboxError: LocalizedError {
-    case notConsumed
-    case missingGroup(String)
-    case missingFunctions
-    case queryFailed
-    case symlinkFailed
-    case rejected
-    case tokenRefused
-    case targetMissing(String)
-    case code(Int64)
+    case unreachable(String)
+    case grantFailed(code: Int64, method: String)
+    case probeFailed(String)
 
     var errorDescription: String? {
         switch self {
-        case .notConsumed:
-            return "没有可用的沙盒扩展。"
-        case .missingGroup(let group):
-            return "App Group 不可用：\(group)。当前签名没有授予可用的 App Groups entitlement，或容器无法打开。"
-        case .missingFunctions:
-            return "无法解析 containermanager 或 sandbox_extension 函数，当前系统可能不受支持。"
-        case .queryFailed:
-            return "container_query 创建失败。"
-        case .symlinkFailed:
-            return "无法在 App Group 的 Library/Caches 建立符号链接。"
-        case .rejected:
-            return "containermanagerd 拒绝了查询。目标路径可能不存在，或系统不允许。"
-        case .tokenRefused:
-            return "内核拒绝签发沙盒扩展。"
-        case .targetMissing(let path):
-            return "目标不存在：\(path)"
-        case .code(let code):
-            return "worse_query 返回 \(code)。"
+        case .unreachable(let path):
+            return "hotd0g 到不了该路径：\(path)（只覆盖 /private/var/mobile/Containers 与 Media）"
+        case .grantFailed(let code, let method):
+            return "hotd0g 授权失败（\(SandboxError.describe(code))）" + (method.isEmpty ? "" : "：\(method)")
+        case .probeFailed(let path):
+            return "授权后仍无法读取：\(path)"
         }
     }
 
-    static func from(code: Int64, path: String) -> SandboxError {
+    static func describe(_ code: Int64) -> String {
         switch code {
-        case -255: return .targetMissing(path)
-        case -1: return .missingGroup(AppSettings.appGroupID)
-        case -2: return .missingFunctions
-        case -3: return .queryFailed
-        case -4: return .symlinkFailed
-        case -5: return .rejected
-        case -6: return .tokenRefused
-        default: return .code(code)
+        case -9: return "路径不在可达范围"
+        case -10: return "拿不到 File Provider 载体书签"
+        case -11: return "书签改写失败"
+        case -12: return "siriactionsd 未返回 scope"
+        case -13: return "scope token 无法消费"
+        case -14: return "token 打不开目标"
+        case -15: return "失败后退避中（约 60 秒后可重试）"
+        default: return "错误码 \(code)"
         }
     }
 }
@@ -73,10 +50,23 @@ final class SandboxBroker: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.kestrel.moect.sandbox")
     private var handles: [String: Int64] = [:]
-    private var nativeKeys: Set<String> = []
+    private var methods: [String: String] = [:]
     private var order: [String] = []
     private var protectedKeys: Set<String> = []
-    private let limit = 12
+    private let limit = 8
+
+    private init() {
+        // Forward hotd0g's own NSLog/notification lines into Moect's log.
+        NotificationCenter.default.addObserver(forName: Notification.Name("Moect.hotd0g.log"),
+                                               object: nil,
+                                               queue: nil) { note in
+            if let message = note.userInfo?["message"] as? String, !message.isEmpty {
+                Log.info("hotd0g: \(message)")
+            }
+        }
+    }
+
+    // MARK: - Access
 
     @discardableResult
     func access(_ path: String, quiet: Bool = false) throws -> Int64 {
@@ -86,8 +76,8 @@ final class SandboxBroker: @unchecked Sendable {
         }
     }
 
-    /// Pin a root (the WeChat container, its App Group container) so pool
-    /// churn from probing other containers can never evict it.
+    /// Pin a root so the pool never drops its extension while working
+    /// elsewhere (Containers tree, WeChat containers, App Group container).
     func protect(_ path: String) {
         let key = PathTool.canonical(path)
         queue.sync {
@@ -97,15 +87,53 @@ final class SandboxBroker: @unchecked Sendable {
         }
     }
 
-    func releaseAll() {
-        queue.sync {
-            for (key, handle) in handles {
-                if !nativeKeys.contains(key) {
-                    worse_query_release(handle)
+    /// Make sure `probe` is readable right now. When it is not (grant missing
+    /// or stale), drop the cached handle and grant a fresh extension, retrying
+    /// a few times. `probe` must be a real read check, not stat().
+    @discardableResult
+    func ensureAccess(_ path: String, probe: String, retries: Int = 3) throws -> Bool {
+        let key = PathTool.canonical(path)
+        return try queue.sync {
+            if probeReadable(probe) {
+                if handles[key] != nil { touchLocked(key) }
+                return true
+            }
+
+            var lastError: Error = SandboxError.probeFailed(probe)
+            let attempts = max(1, retries)
+            for attempt in 0..<attempts {
+                dropLocked(key)
+                do {
+                    _ = try accessLocked(key, quiet: false)
+                    if probeReadable(probe) {
+                        if attempt > 0 {
+                            Log.info("ensureAccess restored \(PathTool.short(key))")
+                        }
+                        return true
+                    }
+                    lastError = SandboxError.probeFailed(probe)
+                } catch {
+                    lastError = error
+                }
+                if attempt + 1 < attempts {
+                    Thread.sleep(forTimeInterval: 0.25)
                 }
             }
+            if probeReadable(probe) { return true }
+            Log.error("ensureAccess \(PathTool.short(key)): \(lastError.localizedDescription)")
+            throw lastError
+        }
+    }
+
+    // MARK: - State / diagnostics
+
+    func releaseAll() {
+        queue.sync {
+            for (_, handle) in handles {
+                WCHotd0gRelease(handle)
+            }
             handles.removeAll()
-            nativeKeys.removeAll()
+            methods.removeAll()
             order.removeAll()
             protectedKeys.removeAll()
             Log.info("release all sandbox handles")
@@ -116,65 +144,19 @@ final class SandboxBroker: @unchecked Sendable {
         queue.sync { handles.count }
     }
 
-    /// Make sure `path` is readable right now. When the probe path is not
-    /// readable (the handle was evicted, or an earlier consume failed
-    /// transiently) the cached handle is dropped and a fresh extension is
-    /// consumed, retrying a few times.
-    @discardableResult
-    func ensureAccess(_ path: String, probe: String, retries: Int = 3) throws -> Bool {
-        let key = PathTool.canonical(path)
-        return try queue.sync {
-            if probeReadable(probe) {
-                if handles[key] != nil { touchLocked(key) }
-                return true
-            }
-
-            var lastError: Error = SandboxError.notConsumed
-            let attempts = max(1, retries)
-            for attempt in 0..<attempts {
-                if let old = handles.removeValue(forKey: key) {
-                    if nativeKeys.remove(key) == nil {
-                        worse_query_release(old)
-                    }
-                }
-                order.removeAll { $0 == key }
-                do {
-                    _ = try accessLocked(key, quiet: false)
-                    if probeReadable(probe) {
-                        Log.info("ensureAccess restored \(PathTool.short(key))")
-                        return true
-                    }
-                    lastError = SandboxError.rejected
-                } catch {
-                    lastError = error
-                }
-                if attempt + 1 < attempts {
-                    Thread.sleep(forTimeInterval: 0.2)
-                }
-            }
-            if probeReadable(probe) { return true }
-            Log.error("ensureAccess \(PathTool.short(key)): \(lastError.localizedDescription)")
-            throw lastError
+    var summary: String {
+        queue.sync {
+            guard !handles.isEmpty else { return "无授权句柄" }
+            return order.compactMap { key -> String? in
+                guard let handle = handles[key] else { return nil }
+                let method = methods[key] ?? ""
+                return "\(PathTool.short(key)) → \(handle) \(method)"
+            }.joined(separator: "\n")
         }
     }
 
-    /// Non-throwing read probe used before snapshot copies.
     func isReadable(_ probe: String) -> Bool {
         queue.sync { probeReadable(probe) }
-    }
-
-    /// A real read check. `access(2)` and `stat` succeed on container paths
-    /// even without a sandbox extension, so only opening (file) or listing
-    /// (directory) proves the extension is alive.
-    private func probeReadable(_ probe: String) -> Bool {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: probe, isDirectory: &isDirectory) else { return false }
-        if isDirectory.boolValue {
-            return (try? FileManager.default.contentsOfDirectory(atPath: probe)) != nil
-        }
-        guard let handle = FileHandle(forReadingAtPath: probe) else { return false }
-        defer { try? handle.close() }
-        return (try? handle.read(upToCount: 16)) != nil
     }
 
     // MARK: - Locked helpers
@@ -185,37 +167,36 @@ final class SandboxBroker: @unchecked Sendable {
             touchLocked(key)
             return existing
         }
-        if BlobswapSupport.covers(key) {
-            evictIfNeededLocked()
-            handles[key] = 0
-            nativeKeys.insert(key)
-            order.append(key)
-            if !quiet { Log.info("access \(key) → blobswap") }
-            return 0
-        }
         evictIfNeededLocked()
-        let group = AppSettings.appGroupID
-        let alt = SandboxBroker.needsAlternateFlags(for: key)
-        let handle = worse_query(key, group, alt, false)
+
+        guard WCHotd0gCanReach(key) else {
+            let error = SandboxError.unreachable(key)
+            if !quiet { Log.error("grant \(PathTool.short(key)): \(error.localizedDescription)") }
+            throw error
+        }
+
+        var method: NSString?
+        let handle = WCHotd0gGrant(key, &method)
+        let methodText = method.map { $0 as String } ?? ""
         guard handle >= 0 else {
-            let error = SandboxError.from(code: handle, path: key)
-            if !quiet {
-                Log.error("access \(key): \(error.localizedDescription)")
-            }
+            let error = SandboxError.grantFailed(code: handle, method: methodText)
+            if !quiet { Log.error("grant \(PathTool.short(key)): \(error.localizedDescription)") }
             throw error
         }
         handles[key] = handle
         order.append(key)
+        methods[key] = methodText.isEmpty ? "hotd0g" : methodText
         if !quiet {
-            Log.info("access \(key) → \(handle)")
+            Log.info("grant \(PathTool.short(key)) → \(handle) (\(methodText))")
         }
         return handle
     }
 
-    // ios 26.x wants a different flag value when the target is an app group.
-    private static func needsAlternateFlags(for path: String) -> Bool {
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
-            && path.contains("/var/mobile/Containers/Shared/AppGroup")
+    private func dropLocked(_ key: String) {
+        order.removeAll { $0 == key }
+        guard let handle = handles.removeValue(forKey: key) else { return }
+        methods.removeValue(forKey: key)
+        WCHotd0gRelease(handle)
     }
 
     private func touchLocked(_ key: String) {
@@ -227,18 +208,19 @@ final class SandboxBroker: @unchecked Sendable {
     private func evictIfNeededLocked() {
         while handles.count >= limit {
             guard let oldest = order.first(where: { !protectedKeys.contains($0) }) else { break }
-            releaseLocked(oldest)
+            dropLocked(oldest)
         }
     }
 
-    private func releaseLocked(_ key: String, quiet: Bool = false) {
-        order.removeAll { $0 == key }
-        guard let handle = handles.removeValue(forKey: key) else { return }
-        if nativeKeys.remove(key) == nil {
-            worse_query_release(handle)
+    /// A real read check: directory listing or opening + reading a file.
+    private func probeReadable(_ probe: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: probe, isDirectory: &isDirectory) else { return false }
+        if isDirectory.boolValue {
+            return (try? FileManager.default.contentsOfDirectory(atPath: probe)) != nil
         }
-        if !quiet {
-            Log.info("release \(key)")
-        }
+        guard let handle = FileHandle(forReadingAtPath: probe) else { return false }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 16)) != nil
     }
 }

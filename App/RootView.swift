@@ -71,13 +71,13 @@ struct IntroView: View {
 
     private let points: [(String, String, String)] = [
         ("wrench.and.screwdriver.fill", "容器访问",
-         "借助 worse_query 取得微信数据容器的访问权，只读取 Documents 下已有的文件，不修改微信数据。"),
+         "借助 hotd0g（VoiceShortcuts 解析 File Provider 书签）取得微信容器访问权：不需要 App Group、不重签微信、不越狱，只读取已有的文件。"),
         ("bubble.left.and.bubble.right.fill", "会话与消息",
          "列出好友、群聊和公众号会话，按时间查看消息气泡，支持图片、语音、视频、表情、链接、文件、引用与合并转发。"),
         ("square.and.arrow.up.fill", "离线归档",
          "把一个或多个会话导出为 HTML 离线归档、JSON、TXT 或 CSV，可打包 ZIP 并通过系统分享或「文件」App 取走。"),
         ("exclamationmark.triangle.fill", "使用条件",
-         "需要 iOS 26 / 27 与包含 App Group 的签名（如 SideStore / AltStore / 开发者证书）。请只在自己的设备上导出自己的聊天记录。"),
+         "任意签名即可（无需 App Group）；hotd0g 支持 iOS 15–27.3 RC，需要设备能正常使用 iCloud Drive。请只在自己的设备上导出自己的聊天记录。"),
     ]
 
     var body: some View {
