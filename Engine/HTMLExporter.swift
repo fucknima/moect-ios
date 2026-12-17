@@ -425,8 +425,9 @@ enum HTMLExporter {
             return "<div class=\"bubble\">\(escapeHTML(message.text))</div>"
 
         case .image:
-            if options.includeImages, let source = message.imagePath,
-               let relative = collector.copyMedia(source: source, messageId: message.id, suffix: ".jpg") {
+            if options.includeImages,
+               let data = LocalImageLoader.exportableData(candidates: [message.imagePath, message.thumbPath]),
+               let relative = collector.copyData(data, messageId: message.id, suffix: ".jpg") {
                 return "<img class=\"photo\" src=\"../\(escapeAttr(relative))\" alt=\"图片\" loading=\"lazy\">"
             }
             return "<div class=\"bubble placeholder\">[图片]</div>"
@@ -619,7 +620,23 @@ enum HTMLExporter {
             if PathTool.exists(target.path) { return relative }
             try? manager.createDirectory(at: sessionAssetsDir, withIntermediateDirectories: true)
             do {
-                try manager.copyItem(atPath: source, toPath: target.path)
+                try WeChatAccountStore.copyFileContents(from: source, to: target.path)
+                fileCount += 1
+                return relative
+            } catch {
+                return nil
+            }
+        }
+
+        mutating func copyData(_ data: Data, messageId: Int64, suffix: String) -> String? {
+            guard !data.isEmpty else { return nil }
+            let name = "\(messageId)\(suffix)"
+            let target = sessionAssetsDir.appendingPathComponent(name)
+            let relative = "assets/\(sessionFolder)/\(name)"
+            if PathTool.exists(target.path) { return relative }
+            try? manager.createDirectory(at: sessionAssetsDir, withIntermediateDirectories: true)
+            do {
+                try data.write(to: target, options: [])
                 fileCount += 1
                 return relative
             } catch {

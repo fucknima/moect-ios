@@ -26,7 +26,7 @@
 - **账号发现**：扫描每个容器的 `Documents/<32位hash>/DB/MM.sqlite`，从 `mmsetting.archive` 解析昵称、微信号、头像地址，从 `Library/Preferences/com.tencent.xin.plist` 读取微信版本；多账号 / 多容器可切换。
 - **会话列表**：读取 `session/session.db` 的 `SessionAbstract`（UsrName、时间、未读）并与 `MM.sqlite` 的 `Chat_<md5>` 表合并；回退解析 `session/data` 的 protobuf 单元格数据；孤儿表也能按联系人 hash 找回。显示头像、名称、最后消息、时间、条数、未读数，支持会话搜索与多选。
 - **联系人解析**：`WCDB_Contact.sqlite` / `MM.sqlite` 的 `Friend` 表，解析 `dbContactRemark`（备注 / 昵称 / 微信号）、`dbContactChatRoom`（群成员 XML）、`dbContactHeadImage`（头像 URL）。
-- **消息查看**：气泡视图，按时间分隔；群聊显示发送者。支持文本、图片（本地 `Img/<hash>/<id>.pic*`）、语音（`Audio/<hash>/<id>.aud`，显示时长）、视频（缩略图 + 路径）、动画表情、位置、名片、链接、文件、音乐、小程序、视频号、引用消息、合并转发、红包、转账、音视频通话、系统消息。
+- **消息查看**：气泡视图，按时间分隔；群聊显示发送者。进入会话后自动定位到底部。支持文本、图片（本地 `Img/<hash>/<id>.pic*`；新版微信的 `wxgf` HEVC 容器用 VideoToolbox 解码，解不出时依次回退 `.pic_thum` / OpenData 缩略图）、语音（`Audio/<hash>/<id>.aud`，显示时长）、视频（缩略图 + 路径）、动画表情、位置、名片、链接、文件、音乐、小程序、视频号、引用消息、合并转发、红包、转账、音视频通话、系统消息。
 - **消息搜索**：当前会话按关键词 LIKE 查询整段历史。
 - **导出**：
   - HTML 离线归档：`index.html` 会话目录（可搜索）+ 每会话一页（气泡、头像、图片、语音/视频文件链接、消息搜索、起止日期筛选、点击图片放大）。
@@ -93,6 +93,7 @@ hotd0g 的原理：构造一个 File Provider identifier（`fp:/<carrier blob>/<
 - 微信头像来自 `group.com.tencent.xin` 的 `share/<hash>/session/headImg`；App Group 容器定位失败时用姓名首字占位。
 - 导出在应用前台进行（任务页保持打开最稳妥）；被系统中断的任务会标记失败，可重新导出。
 - 微信版本更新可能改变表结构；解析器对缺失列做了回退，但新结构可能需要适配。
+- 新版 iOS 微信把部分图片存成 `wxgf` 容器（微信私有的 HEVC 图片封装）。应用会用系统 VideoToolbox 解出最大分区的首帧；若不是 `wxgf`、或解码失败，会回退显示缩略图，并在诊断日志写一行 `image not decodable: <file> magic=…`，方便确认新的图片格式。
 - 新版 iOS 微信把 `Chat_<md5>` 表分片到 `DB/message_1.sqlite`、`message_2.sqlite`…（`MM.sqlite` 里可能一张也没有）。应用会快照 `DB` 下的 `MM.sqlite` 与全部 `message_<数字>.sqlite`（含 `-wal`/`-shm`），同一会话跨分片按 (CreateTime, MesLocalID) 合并后查看、搜索、导出。
 
 ## 目录

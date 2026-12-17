@@ -8,7 +8,7 @@ import UIKit
 
 struct ImagePreviewTarget: Identifiable {
     let id = UUID()
-    let path: String?
+    let paths: [String?]
 }
 
 struct ChatView: View {
@@ -24,6 +24,7 @@ struct ChatView: View {
     @State private var searchPending = false
     @State private var exportTarget: ExportTarget?
     @State private var previewTarget: ImagePreviewTarget?
+    @State private var scrollToken = 0
 
     private let pageSize = 200
 
@@ -72,7 +73,7 @@ struct ChatView: View {
             ExportSheet(sessions: target.sessions)
         }
         .sheet(item: $previewTarget) { target in
-            ImagePreviewSheet(path: target.path)
+            ImagePreviewSheet(paths: target.paths)
         }
         .task {
             await loadInitial()
@@ -86,45 +87,67 @@ struct ChatView: View {
     // MARK: - Lists
 
     private var messageList: some View {
-        ScrollView {
-            LazyVStack(spacing: 10) {
-                if hasMore {
-                    Button {
-                        Task { await loadMore() }
-                    } label: {
-                        if isLoadingMore {
-                            ProgressView()
-                                .padding(.vertical, 6)
-                        } else {
-                            Text("加载更早的消息")
-                                .font(.caption)
-                                .padding(.vertical, 6)
-                                .padding(.horizontal, 12)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    if hasMore {
+                        Button {
+                            Task { await loadMore() }
+                        } label: {
+                            if isLoadingMore {
+                                ProgressView()
+                                    .padding(.vertical, 6)
+                            } else {
+                                Text("加载更早的消息")
+                                    .font(.caption)
+                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, 12)
+                            }
                         }
+                        .buttonStyle(.bordered)
+                        .disabled(isLoadingMore)
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(isLoadingMore)
-                }
-                ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                    if showTimeSeparator(at: index) {
-                        TimeSeparator(date: message.time)
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                        if showTimeSeparator(at: index) {
+                            TimeSeparator(date: message.time)
+                        }
+                        MessageBubble(message: message,
+                                      session: session,
+                                      onImageTap: { paths in
+                                          previewTarget = ImagePreviewTarget(paths: paths)
+                                      })
                     }
-                    MessageBubble(message: message,
-                                  session: session,
-                                  onImageTap: { path in
-                                      previewTarget = ImagePreviewTarget(path: path)
-                                  })
+                    if messages.isEmpty {
+                        EmptyStateView(symbol: "bubble.left.and.bubble.right",
+                                       title: "没有消息",
+                                       message: "这个会话在所选数据库中没有可读取的消息。")
+                    }
+                    Color.clear
+                        .frame(height: 1)
+                        .id("bottom-anchor")
                 }
-                if messages.isEmpty {
-                    EmptyStateView(symbol: "bubble.left.and.bubble.right",
-                                   title: "没有消息",
-                                   message: "这个会话在所选数据库中没有可读取的消息。")
-                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 12)
+            .onChange(of: scrollToken) { _, _ in
+                scrollToBottom(proxy, animated: false)
+            }
+            .onAppear {
+                scrollToBottom(proxy, animated: false)
+            }
         }
-        .defaultScrollAnchor(.bottom)
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        DispatchQueue.main.async {
+            if animated {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                }
+            } else {
+                proxy.scrollTo("bottom-anchor", anchor: .bottom)
+            }
+        }
     }
 
     private var searchList: some View {
@@ -147,8 +170,8 @@ struct ChatView: View {
                 ForEach(searchResults) { message in
                     MessageBubble(message: message,
                                   session: session,
-                                  onImageTap: { path in
-                                      previewTarget = ImagePreviewTarget(path: path)
+                                  onImageTap: { paths in
+                                      previewTarget = ImagePreviewTarget(paths: paths)
                                   })
                 }
             }
@@ -173,6 +196,7 @@ struct ChatView: View {
         messages = page
         hasMore = page.count >= pageSize
         isLoading = false
+        scrollToken += 1
     }
 
     @MainActor
@@ -180,6 +204,7 @@ struct ChatView: View {
         let page = await app.loadMessages(for: session, limit: pageSize, offset: 0)
         messages = page
         hasMore = page.count >= pageSize
+        scrollToken += 1
     }
 
     @MainActor
@@ -249,7 +274,11 @@ struct MessageBubble: View {
     @EnvironmentObject private var app: AppModel
     let message: ChatMessage
     let session: ChatSession
-    let onImageTap: (String?) -> Void
+    let onImageTap: ([String?]) -> Void
+
+    private var imageCandidates: [String?] {
+        [message.imagePath, message.thumbPath]
+    }
 
     private var isSystemStyle: Bool {
         message.kind == .system || message.kind == .notice
@@ -326,11 +355,11 @@ struct MessageBubble: View {
             }
 
         case .image:
-            if let path = message.imagePath ?? message.thumbPath {
+            if imageCandidates.contains(where: { $0 != nil }) {
                 Button {
-                    onImageTap(message.imagePath ?? message.thumbPath)
+                    onImageTap(imageCandidates)
                 } label: {
-                    MessageImageView(path: path, maxWidth: 220, maxHeight: 280)
+                    MessageImageView(paths: imageCandidates, maxWidth: 220, maxHeight: 280)
                 }
                 .buttonStyle(.plain)
             } else {
@@ -355,7 +384,7 @@ struct MessageBubble: View {
             VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
                 if let thumb = message.thumbPath {
                     ZStack {
-                        MessageImageView(path: thumb, maxWidth: 220, maxHeight: 260)
+                        MessageImageView(paths: [thumb], maxWidth: 220, maxHeight: 260)
                         Image(systemName: "play.circle.fill")
                             .font(.system(size: 34))
                             .foregroundStyle(.white.opacity(0.9))
@@ -368,7 +397,7 @@ struct MessageBubble: View {
 
         case .emoji:
             if let thumb = message.thumbPath {
-                MessageImageView(path: thumb, maxWidth: 130, maxHeight: 130)
+                MessageImageView(paths: [thumb], maxWidth: 130, maxHeight: 130)
             } else {
                 bubble { Text("[动画表情]").foregroundStyle(bubbleTextColor) }
             }
@@ -493,10 +522,14 @@ struct MessageBubble: View {
 // MARK: - Images
 
 struct MessageImageView: View {
-    let path: String?
+    let paths: [String?]
     var maxWidth: CGFloat = 220
     var maxHeight: CGFloat = 280
     @State private var image: UIImage?
+
+    private var cacheKey: String {
+        paths.compactMap { $0 }.joined(separator: "|")
+    }
 
     var body: some View {
         Group {
@@ -516,21 +549,15 @@ struct MessageImageView: View {
                     }
             }
         }
-        .task(id: path) {
-            guard let path, !path.isEmpty else {
+        .task(id: cacheKey) {
+            let candidates = paths
+            guard candidates.contains(where: { $0 != nil }) else {
                 image = nil
                 return
             }
-            if let cached = ImageCache.shared.image(for: path) {
-                image = cached
-                return
-            }
             let loaded = await Task.detached(priority: .utility) {
-                UIImage(contentsOfFile: path)
+                LocalImageLoader.load(candidates: candidates)
             }.value
-            if let loaded {
-                ImageCache.shared.store(loaded, for: path)
-            }
             image = loaded
         }
     }
@@ -538,13 +565,13 @@ struct MessageImageView: View {
 
 struct ImagePreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let path: String?
+    let paths: [String?]
 
     var body: some View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
-                MessageImageView(path: path, maxWidth: .infinity, maxHeight: .infinity)
+                MessageImageView(paths: paths, maxWidth: .infinity, maxHeight: .infinity)
                     .padding(8)
             }
             .navigationTitle("图片")
