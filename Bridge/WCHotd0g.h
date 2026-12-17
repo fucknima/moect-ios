@@ -32,6 +32,9 @@ void WCHotd0gRelease(int64_t handle);
 /// 重置连接与载体缓存（切换路由、重新授权时用）。
 void WCHotd0gReset(void);
 
+/// 清除失败后的 60 秒退避（Moect：用户手动点「重试」时调用，让这一次真的去试）。
+void WCHotd0gClearBackoff(void);
+
 /// 一次性诊断文本：连接、引导、载体 blob、最近一次授权的解析结果。
 NSString *WCHotd0gDiagnostics(void);
 

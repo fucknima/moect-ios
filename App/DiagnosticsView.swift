@@ -10,6 +10,8 @@ struct DiagnosticsView: View {
     @State private var logText = ""
     @State private var logFileURL: URL?
     @State private var hotd0gDiagnostics = ""
+    @State private var signatureSummary = ""
+    @State private var signatureProblem: String?
 
     var body: some View {
         List {
@@ -18,6 +20,16 @@ struct DiagnosticsView: View {
                 InfoRow(title: "hotd0g 可达", value: app.hotd0gReachText)
                 InfoRow(title: "授权句柄", value: SandboxBroker.shared.summary)
                 InfoRow(title: "hotd0g 诊断", value: hotd0gDiagnostics.isEmpty ? "读取中…" : hotd0gDiagnostics)
+            }
+
+            Section("签名") {
+                InfoRow(title: "本 App 的签名", value: signatureSummary.isEmpty ? "读取中…" : signatureSummary)
+                if let signatureProblem, !signatureProblem.isEmpty {
+                    Text(signatureProblem)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Section("微信") {
@@ -91,6 +103,9 @@ struct DiagnosticsView: View {
                 WCHotd0gDiagnostics()
             }.value
             hotd0gDiagnostics = diagnostics
+            let info = SignatureInfo.current()
+            signatureSummary = info.summary
+            signatureProblem = info.identityProblem
         }
         .refreshable {
             logText = Log.exportText

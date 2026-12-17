@@ -28,6 +28,7 @@ final class AppModel: ObservableObject {
     @Published var loadingSessions = false
     @Published var storeError: String?
     @Published var notice: String?
+    @Published var failureHint: String?
 
     private(set) var store: WeChatAccountStore?
     private(set) var storeAccountID: String?
@@ -51,9 +52,13 @@ final class AppModel: ObservableObject {
         progressMessage = "准备定位微信数据…"
         steps = []
         notice = nil
+        failureHint = nil
 
         locateTask?.cancel()
         locateTask = Task.detached(priority: .userInitiated) { [weak self] in
+            // A user-initiated retry should really try now, not sit out the
+            // 60s backoff left by an earlier failure.
+            WCHotd0gClearBackoff()
             let result = WeChatLocator.locate { message in
                 Task { @MainActor [weak self] in
                     self?.progressMessage = message
@@ -72,9 +77,13 @@ final class AppModel: ObservableObject {
         accounts = result.accounts
         if let error = result.error {
             phase = .failed(error)
+            failureHint = (error.contains("hotd0g") || error.contains("授权"))
+                ? SignatureInfo.hotd0gFailureHint()
+                : nil
             sessions = []
             return
         }
+        failureHint = nil
         phase = .ready
         let remembered = UserDefaults.standard.string(forKey: "selectedAccountID")
         if let remembered, accounts.contains(where: { $0.id == remembered }) {

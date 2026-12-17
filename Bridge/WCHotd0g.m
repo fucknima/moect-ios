@@ -730,6 +730,10 @@ void WCHotd0gRelease(int64_t handle) {
     if (release) release(handle);
 }
 
+void WCHotd0gClearBackoff(void) {
+    WCHNextRetry = nil;
+}
+
 void WCHotd0gReset(void) {
     if (WCHConnection) [WCHConnection invalidate];
     WCHConnection = nil;

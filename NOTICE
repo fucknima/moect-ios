@@ -9,8 +9,9 @@ WCLab
   https://github.com/huami1314/WCLab
   Copyright (C) 2026 huamidev
   License: GPL-3.0. Bridge/WCHotd0g.h and Bridge/WCHotd0g.m come from WCLab
-  (the hotd0g channel implementation, with only the log notification name
-  changed).
+  (the hotd0g channel implementation). Local changes: the log notification
+  name is Moect.hotd0g.log, and WCHotd0gClearBackoff() was added so a
+  user-initiated retry clears the 60s failure backoff.
 
 hotd0g
   https://github.com/lostfnm/hotd0g

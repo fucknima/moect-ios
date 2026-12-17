@@ -35,7 +35,7 @@
   - 选项：起止日期、跳过图片 / 视频 / 语音 / 表情 / 头像，导出后打包 ZIP。
 - **任务**：串行导出队列，进度实时更新，记录持久化到 `Documents/jobs.json`；完成后可分享、QuickLook 预览（HTML/文本/JSON）、删除；被强退中断的任务标记为「已中断」。
 - **导出位置**：`Documents/Exports/`，「文件」App → 我的 iPhone → Moect → Exports；也可在任务里直接分享。
-- **诊断**：定位步骤（hotd0g 容器树 / 容器列举 / 微信候选容器 / 容器授权 / 账号发现 / 头像共享目录）、hotd0g 诊断文本、授权句柄列表、日志查看/分享/清空。
+- **诊断**：定位步骤（hotd0g 容器树 / 容器列举 / 微信候选容器 / 容器授权 / 账号发现 / 头像共享目录）、hotd0g 诊断文本、签名检查（application-identifier / 签名标识符 / siriactionsd 识别为 / 是否一致）、授权句柄列表、日志查看/分享/清空。
 - **缓存**：每次读取前把 `MM.sqlite`（含 `-wal` / `-shm`）、`WCDB_Contact.sqlite`、`session.db` 快照到缓存目录，避免微信正在写库；设置里可一键清理并自动重读。
 
 ## 安装
@@ -82,6 +82,11 @@ hotd0g 的原理：构造一个 File Provider identifier（`fp:/<carrier blob>/<
 ## 已知边界
 
 - hotd0g 需要设备能正常使用 iCloud Drive（引导书签来自 `Mobile Documents/com~apple~CloudDocs`）；被禁用 iCloud Drive 的设备上会授权失败，诊断页会给出 hotd0g 的失败原因码。
+- hotd0g 授权失败（日志里 `hotd0g: ... 4097` / `no provider carrier`）按顺序排查：
+  1. **签名不一致**：`siriactionsd` 用签名 `application-identifier` 里 team ID 之后的部分（或签名标识符）作为调用方 Bundle ID，再要求 LaunchServices 里有这个 ID 的 App；对不上就切断连接（XPC interrupted → 4097）。重签工具把 `application-identifier` 写成通配（`TEAMID.*`）或别的 ID 时都会中招。换一个 App ID 与 Bundle ID 匹配的显式描述文件重签，或在重签工具里开启「使用证书的 Bundle ID」/「Match provisioning identifier」后重签。应用内「设置 → 诊断 → 签名」会直接列出 `application-identifier`、`siriactionsd 识别为` 与 Bundle ID 是否一致。
+  2. **siriactionsd 卡住或没起来**：重启设备再试；确认「快捷指令」App 还在、Siri 没被「屏幕使用时间」限制。
+  3. **新 Bundle ID 还没被 iOS 登记**：重启设备再试。
+  失败后的 60 秒退避在点「重试」时会清除；应用重启也会清掉。
 - 微信数据库若被 SQLCipher 加密（`MM.sqlite` 头不是 `SQLite format 3`），本应用不会尝试解密，直接提示「数据库已加密」。
 - 语音文件（`.aud`，SILK/AMR）原样复制，不在应用内转码播放；视频显示缩略图并导出 mp4。
 - 合并转发只保留标题与摘要，不展开内层聊天记录；引用消息显示被引用文字。

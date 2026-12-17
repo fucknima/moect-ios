@@ -25,7 +25,12 @@ enum SandboxError: LocalizedError {
         case .unreachable(let path):
             return "hotd0g 到不了该路径：\(path)（只覆盖 /private/var/mobile/Containers 与 Media）"
         case .grantFailed(let code, let method):
-            return "hotd0g 授权失败（\(SandboxError.describe(code))）" + (method.isEmpty ? "" : "：\(method)")
+            var text = "hotd0g 授权失败（\(SandboxError.describe(code))）"
+            if !method.isEmpty { text += "：\(method)" }
+            if let problem = SignatureInfo.current().identityProblem {
+                text += "。签名问题：\(problem)"
+            }
+            return text
         case .probeFailed(let path):
             return "授权后仍无法读取：\(path)"
         }
@@ -113,6 +118,11 @@ final class SandboxBroker: @unchecked Sendable {
                     }
                     lastError = SandboxError.probeFailed(probe)
                 } catch {
+                    // -15 is the 60s backoff set by an earlier failure. Keep
+                    // the first real failure instead of the backoff notice.
+                    if case SandboxError.grantFailed(let code, _) = error, code == -15 {
+                        break
+                    }
                     lastError = error
                 }
                 if attempt + 1 < attempts {
