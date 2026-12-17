@@ -10,8 +10,10 @@ WCLab
   Copyright (C) 2026 huamidev
   License: GPL-3.0. Bridge/WCHotd0g.h and Bridge/WCHotd0g.m come from WCLab
   (the hotd0g channel implementation). Local changes: the log notification
-  name is Moect.hotd0g.log, and WCHotd0gClearBackoff() was added so a
-  user-initiated retry clears the 60s failure backoff.
+  name is Moect.hotd0g.log; WCHotd0gClearBackoff() was added so a
+  user-initiated retry clears the 60s failure backoff; WCHResolveWithin()
+  gives each connection strategy its own slice of the time budget instead of
+  letting the first strategy spend all of it.
 
 hotd0g
   https://github.com/lostfnm/hotd0g

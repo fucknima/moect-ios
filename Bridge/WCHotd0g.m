@@ -368,11 +368,25 @@ static int64_t WCHConsumeToken(NSData *scope) {
 /// 回了错误说明组合没问题，直接返回，不再折腾。
 static BOOL WCHResolveWithin(NSData *bookmark, NSString **outURL, NSData **outScope,
                              NSString **outError, NSTimeInterval timeout, NSTimeInterval budget) {
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:budget];
+    NSDate *overallDeadline = [NSDate dateWithTimeIntervalSinceNow:budget];
     // siriactionsd 是按需启动的：它没起来的时候，第一次连接必然 4099/4097。
     // 先把已知能用的组合重试几轮（每轮之间等一下，给 launchd 时间把它拉起来），
     // 再退到其它组合各试一次。
     for (NSInteger round = 0; round < WCHStrategyCount; round++) {
+        NSTimeInterval remaining = [overallDeadline timeIntervalSinceNow];
+        if (remaining <= 0.2) break;
+        // Moect local change: every strategy gets its own slice of the budget.
+        // Originally the first strategy could spend the whole budget and the
+        // remaining strategies were connected and abandoned without ever
+        // waiting for a reply.
+        NSTimeInterval slice;
+        if (round == 0) {
+            slice = remaining * 0.5;
+        } else {
+            NSInteger leftRounds = WCHStrategyCount - round;
+            slice = MAX(1.0, remaining / (NSTimeInterval)leftRounds);
+        }
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:MIN(remaining, MAX(0.4, slice))];
         const NSInteger retries = WCHStrategyIndex == 0 ? 4 : 1;
         for (NSInteger retry = 0; retry < retries; retry++) {
         if (!WCHConnect()) {
