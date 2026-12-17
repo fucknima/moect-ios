@@ -156,7 +156,7 @@ enum WXGFDecoder {
             customBlockSource: nil,
             offsetToData: 0,
             dataLength: avcc.count,
-            flags: [],
+            flags: 0,
             blockBufferOut: &blockBuffer)
         guard blockStatus == noErr, let blockBuffer else { return nil }
 
