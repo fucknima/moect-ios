@@ -42,18 +42,25 @@ enum WeChatLocator {
 
         // 1. hotd0g: grant the Containers tree so Data/Application and
         // Shared/AppGroup can be listed and container markers inspected.
-        progress("hotd0g 授权容器树…")
-        do {
-            try broker.ensureAccess(containersRoot, probe: appRoot, retries: 2)
-            broker.protect(containersRoot)
-            result.steps.append(LocateStep(title: "hotd0g 容器树", ok: true,
-                                           detail: "已授权 /private/var/mobile/Containers"))
-            Log.info("hotd0g containers tree ready")
-        } catch {
-            result.error = "hotd0g 授权容器树失败：\(error.localizedDescription)"
-            result.steps.append(LocateStep(title: "hotd0g 容器树", ok: false,
-                                           detail: error.localizedDescription))
-            return result
+        // Signatures without a sandbox (TrollStore) can list it already.
+        let directAccess = (try? FileManager.default.contentsOfDirectory(atPath: appRoot)) != nil
+        if directAccess {
+            result.steps.append(LocateStep(title: "容器访问", ok: true, detail: "直接可读（越沙盒签名）"))
+            Log.info("containers directly listable; skipping tree grant")
+        } else {
+            progress("hotd0g 授权容器树…")
+            do {
+                try broker.ensureAccess(containersRoot, probe: appRoot, retries: 2)
+                broker.protect(containersRoot)
+                result.steps.append(LocateStep(title: "hotd0g 容器树", ok: true,
+                                               detail: "已授权 /private/var/mobile/Containers"))
+                Log.info("hotd0g containers tree ready")
+            } catch {
+                result.error = "hotd0g 授权容器树失败：\(error.localizedDescription)"
+                result.steps.append(LocateStep(title: "hotd0g 容器树", ok: false,
+                                               detail: error.localizedDescription))
+                return result
+            }
         }
 
         // 2. List Data/Application.
@@ -89,17 +96,29 @@ enum WeChatLocator {
         for container in candidates {
             guard lstatExists(container) else { continue }
             let docs = PathTool.join(container, "Documents")
-            do {
-                try broker.ensureAccess(container, probe: docs, retries: 2)
-            } catch {
-                result.steps.append(LocateStep(title: "容器授权", ok: false,
-                                               detail: "\(PathTool.short(container))：\(error.localizedDescription)"))
-                continue
+
+            // Grant the container itself. The Containers tree grant lets us
+            // list its directories, but reading file data inside needs the
+            // container's own extension (the same way WCLab grants each
+            // container before touching its files).
+            if !directAccess {
+                do {
+                    _ = try broker.access(container)
+                } catch {
+                    result.steps.append(LocateStep(title: "容器授权", ok: false,
+                                                   detail: "\(PathTool.short(container))：\(error.localizedDescription)"))
+                    continue
+                }
             }
 
             let identifier = metadataIdentifier(at: container)
             let confirmed = (identifier?.hasPrefix(wechatBundleID) == true) || hasWeChatMarker(container: container)
             guard confirmed else { continue }
+            guard broker.isReadable(docs) else {
+                result.steps.append(LocateStep(title: "容器授权", ok: false,
+                                               detail: "\(PathTool.short(container))：Documents 仍不可读"))
+                continue
+            }
 
             broker.protect(container)
             let version = AccountProfileReader.readWechatVersion(containerPath: container)
@@ -249,7 +268,7 @@ enum WeChatLocator {
             let share = PathTool.join(path, "share")
             guard lstatExists(share) else { continue }
             do {
-                try broker.ensureAccess(path, probe: share, retries: 1)
+                _ = try broker.access(path)
             } catch {
                 continue
             }
@@ -274,7 +293,7 @@ enum WeChatLocator {
         let share = PathTool.join(path, "share")
         guard PathTool.existsDirectory(share) else { return nil }
         do {
-            try broker.ensureAccess(path, probe: share, retries: 2)
+            _ = try broker.access(path)
         } catch {
             Log.error("share container grant failed: \(error.localizedDescription)")
             return nil

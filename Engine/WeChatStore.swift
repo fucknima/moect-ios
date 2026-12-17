@@ -70,16 +70,17 @@ final class WeChatAccountStore {
 
     func prepare() throws {
         guard account.isPlainDatabase else { throw WeChatStoreError.encryptedDatabase }
-        // The sandbox extension can be dropped by broker pool churn or a
-        // transient consume failure; make sure Documents is readable now.
-        try? SandboxBroker.shared.ensureAccess(account.containerPath, probe: account.documentsPath, retries: 4)
+        // The sandbox extension can be missing or stale; the probe is the DB
+        // file itself (a real read), not the directory (listing alone can be
+        // allowed by the Containers tree grant without letting us read data).
+        try? SandboxBroker.shared.ensureAccess(account.containerPath, probe: account.dbPath, retries: 4)
         do {
             try makeSnapshot()
         } catch {
             // One more try after re-consuming, in case the extension went
             // away between the check above and the copy.
             do {
-                try SandboxBroker.shared.ensureAccess(account.containerPath, probe: account.documentsPath, retries: 4)
+                try SandboxBroker.shared.ensureAccess(account.containerPath, probe: account.dbPath, retries: 4)
             } catch {
                 throw error
             }
@@ -102,6 +103,33 @@ final class WeChatAccountStore {
         Log.info("store ready \(account.id): contacts=\(contacts.count) chatTables=\(chatTables.count)")
     }
 
+    /// Plain open/read/write copy. `FileManager.copyItem` goes through
+    /// copyfile(3) and metadata preservation, which can be refused with
+    /// "no permission to access DB" under a sandbox extension that only
+    /// allows file data reads; reading the bytes ourselves works there.
+    static func copyFileContents(from source: String, to target: String) throws {
+        guard let input = FileHandle(forReadingAtPath: source) else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                          userInfo: [NSLocalizedDescriptionKey: "无法打开 \(PathTool.name(of: source))"])
+        }
+        defer { try? input.close() }
+        let manager = FileManager.default
+        if manager.fileExists(atPath: target) {
+            try? manager.removeItem(atPath: target)
+        }
+        guard manager.createFile(atPath: target, contents: nil),
+              let output = try? FileHandle(forWritingTo: URL(fileURLWithPath: target)) else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                          userInfo: [NSLocalizedDescriptionKey: "无法写入 \(PathTool.name(of: target))"])
+        }
+        defer { try? output.close() }
+        while true {
+            let chunk = try input.read(upToCount: 1 << 20) ?? Data()
+            if chunk.isEmpty { break }
+            try output.write(contentsOf: chunk)
+        }
+    }
+
     private func makeSnapshot() throws {
         let manager = FileManager.default
         try? manager.createDirectory(atPath: PathTool.join(snapshotDir, "DB"), withIntermediateDirectories: true)
@@ -112,7 +140,7 @@ final class WeChatAccountStore {
             guard PathTool.exists(source) else { return }
             if PathTool.exists(target) { try? manager.removeItem(atPath: target) }
             do {
-                try manager.copyItem(atPath: source, toPath: target)
+                try WeChatAccountStore.copyFileContents(from: source, to: target)
             } catch {
                 throw WeChatStoreError.snapshotFailed("\(relative): \(error.localizedDescription)")
             }
