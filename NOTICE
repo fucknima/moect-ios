@@ -1,0 +1,32 @@
+Moect iOS
+Copyright (C) 2026 Moect iOS contributors
+License: GPL-3.0-or-later (see LICENSE)
+
+Third-party notices
+-------------------
+
+worse_query
+  https://github.com/forcequitOS/worse_query
+  Copyright (C) 2026 Taj C (forcequit)
+  License: GPL-3.0. Files under Bridge/worse_query.*, Bridge/pathleak.*,
+  Bridge/blob_swap.* and Bridge/bookmark.* come from worse_query (or were
+  derived from it, as noted in their headers).
+
+WorseFiles (bridge helpers)
+  https://github.com/kestrel/worsefiles-ios
+  License: GPL-3.0. Bridge/WFAppGroups.*, Bridge/WFInstalledApps.* and the
+  sandbox broker / locator patterns are adapted from WorseFiles.
+
+Moect (inspiration and schema notes)
+  https://github.com/mofan6/Moect
+  License: GPL-3.0. Moect is the Windows / macOS WeChat 4.x exporter this
+  project takes its name and feature direction from. No Python code from
+  Moect is included; the iOS implementation is written in Swift.
+
+WechatExporter (iOS schema reference)
+  https://github.com/BlueMatthew/WechatExporter
+  License: GPL-2.0. Used as a reference for the iOS WeChat file layout and
+  message types. No C++ code from WechatExporter is included.
+
+The app is an independent community project and is not affiliated with
+WeChat, Tencent or any of the above projects' authors.

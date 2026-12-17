@@ -1,0 +1,623 @@
+//
+//  WeChatStore.swift
+//  Moect
+//
+//  Reads one WeChat account: snapshots its databases out of the live
+//  container, loads contacts and sessions, and decodes Chat_<hash> rows.
+//
+
+import Foundation
+
+enum WeChatStoreError: LocalizedError {
+    case encryptedDatabase
+    case missingDatabase
+    case snapshotFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .encryptedDatabase:
+            return "MM.sqlite 不是明文 SQLite（可能是 SQLCipher 加密库），当前版本无法直接读取。"
+        case .missingDatabase:
+            return "找不到微信聊天数据库 MM.sqlite。"
+        case .snapshotFailed(let reason):
+            return "创建数据库快照失败：\(reason)"
+        }
+    }
+}
+
+final class WeChatAccountStore {
+    let account: WeChatAccount
+    let shareRoot: String?
+    let accountHash: String
+    let selfName: String
+
+    private let snapshotDir: String
+    private let messagePath: String
+    private var messageDB: SQLiteDB?
+    private var contactDB: SQLiteDB?
+    private var sessionDB: SQLiteDB?
+
+    private(set) var contacts: [String: Contact] = [:]       // usrName -> Contact
+    private var hashIndex: [String: String] = [:]            // md5(usrName) -> usrName
+    private(set) var chatTables: Set<String> = []            // hashes with Chat_ tables
+    private var messageSelectCache: [String: MessageColumnSet] = [:]
+
+    init(account: WeChatAccount, shareRoot: String?) {
+        self.account = account
+        self.shareRoot = shareRoot
+        self.accountHash = account.id
+        let unique = account.id + "-" + String(UUID().uuidString.prefix(8))
+        self.snapshotDir = AppSettings.snapshotsURL.appendingPathComponent(unique, isDirectory: true).path
+        self.messagePath = PathTool.join(snapshotDir, "DB/MM.sqlite")
+        self.selfName = account.nickname?.isEmpty == false ? account.nickname! : "我"
+    }
+
+    deinit {
+        close()
+    }
+
+    func close() {
+        messageDB?.close()
+        contactDB?.close()
+        sessionDB?.close()
+        messageDB = nil
+        contactDB = nil
+        sessionDB = nil
+        try? FileManager.default.removeItem(atPath: snapshotDir)
+    }
+
+    // MARK: - Prepare
+
+    func prepare() throws {
+        guard account.isPlainDatabase else { throw WeChatStoreError.encryptedDatabase }
+        try makeSnapshot()
+        guard PathTool.exists(messagePath) else { throw WeChatStoreError.missingDatabase }
+        // Snapshots are our own copies, so open them read-write: SQLite can
+        // then recover or checkpoint the copied WAL/SHM pair.
+        messageDB = try SQLiteDB(path: messagePath, readonly: false)
+        let contactSnap = PathTool.join(snapshotDir, "DB/WCDB_Contact.sqlite")
+        if PathTool.exists(contactSnap) {
+            contactDB = try? SQLiteDB(path: contactSnap, readonly: false)
+        }
+        let sessionSnap = PathTool.join(snapshotDir, "session/session.db")
+        if PathTool.exists(sessionSnap) {
+            sessionDB = try? SQLiteDB(path: sessionSnap, readonly: false)
+        }
+        loadContacts()
+        chatTables = loadChatTables()
+        Log.info("store ready \(account.id): contacts=\(contacts.count) chatTables=\(chatTables.count)")
+    }
+
+    private func makeSnapshot() throws {
+        let manager = FileManager.default
+        try? manager.createDirectory(atPath: PathTool.join(snapshotDir, "DB"), withIntermediateDirectories: true)
+        try? manager.createDirectory(atPath: PathTool.join(snapshotDir, "session"), withIntermediateDirectories: true)
+
+        func copy(_ source: String, to relative: String) throws {
+            let target = PathTool.join(snapshotDir, relative)
+            guard PathTool.exists(source) else { return }
+            if PathTool.exists(target) { try? manager.removeItem(atPath: target) }
+            do {
+                try manager.copyItem(atPath: source, toPath: target)
+            } catch {
+                throw WeChatStoreError.snapshotFailed("\(relative): \(error.localizedDescription)")
+            }
+        }
+
+        let dbFiles: [(String, String)] = [
+            (account.dbPath, "DB/MM.sqlite"),
+            (account.dbPath + "-wal", "DB/MM.sqlite-wal"),
+            (account.dbPath + "-shm", "DB/MM.sqlite-shm"),
+        ]
+        for (source, rel) in dbFiles { try copy(source, to: rel) }
+
+        if let contactPath = account.contactDBPath {
+            try copy(contactPath, to: "DB/WCDB_Contact.sqlite")
+            try copy(contactPath + "-wal", to: "DB/WCDB_Contact.sqlite-wal")
+            try copy(contactPath + "-shm", to: "DB/WCDB_Contact.sqlite-shm")
+        }
+        if let sessionPath = account.sessionDBPath {
+            try copy(sessionPath, to: "session/session.db")
+            try copy(sessionPath + "-wal", to: "session/session.db-wal")
+        }
+    }
+
+    // MARK: - Contacts
+
+    private func loadContacts() {
+        var loaded: [String: Contact] = [:]
+        let databases = [contactDB, messageDB].compactMap { $0 }
+        for db in databases {
+            for table in ["Friend", "OpenIMContact"] where db.hasTable(table) {
+                let columns = db.columnNames(of: table)
+                guard columns.contains("userName") else { continue }
+                let select = [
+                    "userName",
+                    columns.contains("dbContactRemark") ? "dbContactRemark" : "NULL",
+                    columns.contains("dbContactChatRoom") ? "dbContactChatRoom" : "NULL",
+                    columns.contains("dbContactHeadImage") ? "dbContactHeadImage" : "NULL",
+                    columns.contains("type") ? "type" : "NULL",
+                ].joined(separator: ", ")
+                let rows = (try? db.query("SELECT \(select) FROM \(table)")) ?? []
+                for row in rows {
+                    guard let usrName = row.first?.stringValue, !usrName.isEmpty else { continue }
+                    if loaded[usrName] != nil { continue }
+                    let contact = ContactParser.parse(
+                        usrName: usrName,
+                        remarkBlob: row.count > 1 ? row[1].dataValue : nil,
+                        chatroomBlob: row.count > 2 ? row[2].dataValue : nil,
+                        headBlob: row.count > 3 ? row[3].dataValue : nil,
+                        type: row.count > 4 ? Int(row[4].intValue ?? 0) : nil
+                    )
+                    loaded[usrName] = contact
+                }
+            }
+        }
+        contacts = loaded
+        hashIndex = [:]
+        for (usrName, _) in loaded {
+            hashIndex[md5Hex(usrName)] = usrName
+        }
+    }
+
+    func contact(for usrName: String) -> Contact? {
+        contacts[usrName]
+    }
+
+    func contact(forHash hash: String) -> Contact? {
+        guard let usrName = hashIndex[hash] else { return nil }
+        return contacts[usrName]
+    }
+
+    func displayName(forUsrName usrName: String) -> String {
+        if usrName == account.wxid { return selfName }
+        if let contact = contacts[usrName] {
+            let name = contact.displayName
+            if !name.isEmpty { return name }
+        }
+        return usrName
+    }
+
+    func displayName(forSender senderId: String, in session: ChatSession) -> String {
+        if let memberName = session.members[senderId], !memberName.isEmpty {
+            return memberName
+        }
+        if let contact = contacts[senderId], !contact.displayName.isEmpty {
+            return contact.displayName
+        }
+        return senderId
+    }
+
+    // MARK: - Chat tables
+
+    private func loadChatTables() -> Set<String> {
+        var hashes = Set<String>()
+        guard let db = messageDB else { return hashes }
+        for table in db.tableNames() where table.hasPrefix("Chat_") {
+            let suffix = String(table.dropFirst(5))
+            if suffix.count == 32 {
+                hashes.insert(suffix)
+            }
+        }
+        return hashes
+    }
+
+    // MARK: - Sessions
+
+    func loadSessions() -> [ChatSession] {
+        var drafts: [String: SessionDraft] = [:]
+        var order: [String] = []
+
+        // 1. session.db SessionAbstract gives the user-visible ordering.
+        if let db = sessionDB, db.hasTable("SessionAbstract") {
+            let columns = db.columnNames(of: "SessionAbstract")
+            let select = [
+                columns.contains("ConStrRes1") ? "ConStrRes1" : "NULL",
+                columns.contains("CreateTime") ? "CreateTime" : "0",
+                columns.contains("unreadcount") ? "unreadcount" : "0",
+                columns.contains("UsrName") ? "UsrName" : "''",
+            ].joined(separator: ", ")
+            let rows = (try? db.query("SELECT \(select) FROM SessionAbstract")) ?? []
+            for row in rows {
+                let usrName = row[3].stringValue ?? ""
+                let hash = usrName.isEmpty ? "" : md5Hex(usrName)
+                let extFileName = row[0].stringValue ?? ""
+                var draft = SessionDraft(usrName: usrName,
+                                         hash: hash,
+                                         extFileName: extFileName,
+                                         createTime: Int64(row[1].intValue ?? 0),
+                                         unread: Int(row[2].intValue ?? 0))
+                if !extFileName.isEmpty {
+                    parseCellData(extFileName: extFileName, into: &draft)
+                }
+                if draft.usrName.isEmpty, !draft.hash.isEmpty {
+                    // Cell data can carry the usrName when SessionAbstract lacks it.
+                    draft.usrName = draft.usrNameFromCell
+                }
+                let key = draft.usrName.isEmpty ? draft.hash : draft.usrName
+                if !key.isEmpty {
+                    drafts[key] = draft
+                    order.append(key)
+                }
+            }
+        }
+
+        // 2. Chat tables in MM.sqlite that SessionAbstract didn't list.
+        for hash in chatTables {
+            if drafts.values.contains(where: { $0.hash == hash }) { continue }
+            let usrName = hashIndex[hash] ?? ""
+            let key = usrName.isEmpty ? hash : usrName
+            var draft = SessionDraft(usrName: usrName,
+                                     hash: hash,
+                                     extFileName: "",
+                                     createTime: 0,
+                                     unread: 0)
+            draft.isOrphan = true
+            drafts[key] = draft
+            order.append(key)
+        }
+
+        var sessions: [ChatSession] = []
+        for key in order {
+            guard let draft = drafts[key] else { continue }
+            guard let session = makeSession(draft) else { continue }
+            sessions.append(session)
+        }
+
+        sessions.sort { lhs, rhs in
+            let l = lhs.lastTime ?? .distantPast
+            let r = rhs.lastTime ?? .distantPast
+            if l != r { return l > r }
+            return lhs.displayName.localizedCompare(rhs.displayName) == .orderedAscending
+        }
+        return sessions
+    }
+
+    private func makeSession(_ draft: SessionDraft) -> ChatSession? {
+        var usrName = draft.usrName.isEmpty ? draft.usrNameFromCell : draft.usrName
+        var hash = draft.hash
+        if usrName.isEmpty, !hash.isEmpty, let mapped = hashIndex[hash] {
+            usrName = mapped
+        }
+        if usrName.isEmpty {
+            usrName = "未知会话 \(hash.prefix(8))"
+        }
+        if hash.isEmpty { hash = md5Hex(usrName) }
+
+        guard chatTables.contains(hash) else { return nil }
+        guard let db = messageDB else { return nil }
+        let table = "Chat_\(hash)"
+        let count = Int(db.scalarInt("SELECT COUNT(*) FROM \"\(table)\""))
+        if count == 0 { return nil }
+
+        var lastRow: [SQLValue]?
+        if let rows = try? db.query("SELECT CreateTime, Des, Message, Type, MesLocalID FROM \"\(table)\" ORDER BY CreateTime DESC, MesLocalID DESC LIMIT 1"), let first = rows.first {
+            lastRow = first
+        }
+
+        let contact = contacts[usrName]
+        let isGroup = usrName.hasSuffix("@chatroom") || usrName.hasSuffix("@im.chatroom")
+        let isOfficial = contact?.isOfficial ?? usrName.hasPrefix("gh_")
+
+        var members = contact?.members ?? [:]
+        for (key, value) in draft.members where members[key] == nil {
+            members[key] = value
+        }
+
+        var displayName = ""
+        if let contact, !contact.displayName.isEmpty, contact.displayName != usrName {
+            displayName = contact.displayName
+        }
+        if displayName.isEmpty, !draft.displayName.isEmpty {
+            displayName = draft.displayName
+        }
+        if displayName.isEmpty, isGroup, !draft.memberIds.isEmpty {
+            let names = draft.memberIds.compactMap { id -> String? in
+                if let member = members[id], !member.isEmpty { return member }
+                if let c = contacts[id], !c.displayName.isEmpty { return c.displayName }
+                return nil
+            }
+            if !names.isEmpty {
+                displayName = names.prefix(4).joined(separator: "、")
+                if names.count > 4 { displayName += " 等" }
+            }
+        }
+        if displayName.isEmpty {
+            displayName = contact?.displayName ?? usrName
+        }
+
+        var lastTime: Date?
+        var lastText = ""
+        if let lastRow {
+            let unix = lastRow[0].intValue ?? 0
+            if unix > 0 { lastTime = Date(timeIntervalSince1970: TimeInterval(unix)) }
+            let des = Int(lastRow[1].intValue ?? 0)
+            let raw = lastRow[2].stringValue ?? ""
+            let type = Int(lastRow[3].intValue ?? 0)
+            let msgId = lastRow[4].intValue ?? 0
+            lastText = previewText(raw: raw, type: type, des: des, isGroup: isGroup,
+                                   hash: hash, messageId: msgId, members: members)
+        }
+        if lastText.isEmpty, !draft.lastText.isEmpty {
+            lastText = draft.lastText
+        }
+        if lastTime == nil, draft.createTime > 0 {
+            lastTime = Date(timeIntervalSince1970: TimeInterval(draft.createTime))
+        }
+
+        let avatar = MediaResolver.avatarPath(documentsPath: account.documentsPath,
+                                              accountHash: accountHash,
+                                              shareRoot: shareRoot,
+                                              contactHash: hash)
+
+        return ChatSession(id: usrName,
+                           usrName: usrName,
+                           hash: hash,
+                           displayName: displayName.isEmpty ? usrName : displayName,
+                           isGroup: isGroup,
+                           isOfficial: isOfficial,
+                           lastTime: lastTime,
+                           lastText: lastText,
+                           unread: draft.unread,
+                           messageCount: count,
+                           members: members,
+                           avatarPath: avatar)
+    }
+
+    private func previewText(raw: String, type: Int, des: Int, isGroup: Bool,
+                             hash: String, messageId: Int64, members: [String: String]) -> String {
+        var body = raw
+        if isGroup, des != 0, let (sender, _, rest) = splitGroupSender(body) {
+            body = rest
+            let name = members[sender] ?? contacts[sender]?.displayName ?? sender
+            let media = MediaResolver(documentsPath: account.documentsPath,
+                                      accountHash: accountHash,
+                                      shareRoot: shareRoot,
+                                      chatHash: hash,
+                                      messageId: messageId)
+            let decoded = MessageDecoder.decode(rawType: type, content: body, media: media)
+            var text = decoded.text.replacingOccurrences(of: "\n", with: " ")
+            if text.count > 40 { text = String(text.prefix(40)) + "…" }
+            return "\(name): \(text)"
+        }
+        let media = MediaResolver(documentsPath: account.documentsPath,
+                                  accountHash: accountHash,
+                                  shareRoot: shareRoot,
+                                  chatHash: hash,
+                                  messageId: messageId)
+        let decoded = MessageDecoder.decode(rawType: type, content: body, media: media)
+        var text = decoded.text.replacingOccurrences(of: "\n", with: " ")
+        if text.count > 48 { text = String(text.prefix(48)) + "…" }
+        return text
+    }
+
+    // MARK: - Cell data
+
+    private struct SessionDraft {
+        var usrName: String
+        var hash: String
+        var extFileName: String
+        var createTime: Int64
+        var unread: Int
+        var displayName: String = ""
+        var memberIds: [String] = []
+        var members: [String: String] = [:]
+        var lastText: String = ""
+        var usrNameFromCell: String = ""
+        var isOrphan = false
+    }
+
+    private func parseCellData(extFileName: String, into draft: inout SessionDraft) {
+        var relative = extFileName
+        while relative.hasPrefix("/") { relative.removeFirst() }
+        guard !relative.isEmpty else { return }
+        let path = PathTool.join(account.documentsPath, relative)
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), !data.isEmpty else { return }
+        let blob = ProtobufBlob(data)
+
+        if draft.usrName.isEmpty, let usrName = blob.pathString([1, 1, 1]) {
+            draft.usrNameFromCell = usrName
+        }
+        if let ids = blob.pathString([1, 3]), !ids.isEmpty {
+            draft.memberIds = ContactParser.memberIds(from: ids)
+        }
+        if let name = blob.pathString([1, 1, 6]), !name.isEmpty {
+            draft.displayName = name
+        } else if let name = blob.pathString([1, 1, 4]), !name.isEmpty {
+            draft.displayName = name
+        }
+        if let xml = blob.pathString([1, 5]), !xml.isEmpty {
+            draft.members.merge(ContactParser.parseMembersXML(xml)) { old, _ in old }
+        }
+        if let last = blob.pathString([2, 11]) ?? blob.pathString([2, 10]), !last.isEmpty {
+            draft.lastText = last.replacingOccurrences(of: "\n", with: " ")
+        }
+    }
+
+    // MARK: - Messages
+
+    private static let messageColumns = "MesLocalID, MesSvrID, CreateTime, Type, Des, Message"
+
+    private struct MessageColumnSet {
+        let select: String
+        let id: String
+        let time: String
+        let message: String
+    }
+
+    /// Resolve the six columns we need against the table's real schema, so a
+    /// casing or naming change does not silently empty the chat. Falls back
+    /// to the classic names when anything looks unfamiliar.
+    private func messageColumns(for table: String, db: SQLiteDB) -> MessageColumnSet {
+        if let cached = messageSelectCache[table] { return cached }
+        let fallback = MessageColumnSet(select: WeChatAccountStore.messageColumns,
+                                        id: "\"MesLocalID\"",
+                                        time: "\"CreateTime\"",
+                                        message: "\"Message\"")
+        let actual = db.columnNames(of: table)
+        let lower = actual.map { $0.lowercased() }
+        let aliases: [[String]] = [
+            ["meslocalid", "local_id", "msg_local_id", "message_local_id"],
+            ["messvrid", "server_id", "msg_svr_id", "svr_id"],
+            ["createtime", "create_time", "timestamp", "msg_create_time"],
+            ["type", "local_type", "msg_type", "message_type"],
+            ["des", "is_sender", "is_sender_", "direction"],
+            ["message", "content", "message_content", "msg_content"],
+        ]
+        var picked: [String] = []
+        for options in aliases {
+            guard let index = lower.firstIndex(where: { options.contains($0) }) else {
+                messageSelectCache[table] = fallback
+                return fallback
+            }
+            let escaped = actual[index].replacingOccurrences(of: "\"", with: "\"\"")
+            picked.append("\"\(escaped)\"")
+        }
+        let result = MessageColumnSet(select: picked.joined(separator: ", "),
+                                      id: picked[0],
+                                      time: picked[2],
+                                      message: picked[5])
+        messageSelectCache[table] = result
+        return result
+    }
+
+    func messages(for session: ChatSession, limit: Int = 300, offset: Int = 0) -> [ChatMessage] {
+        guard let db = messageDB, chatTables.contains(session.hash) else { return [] }
+        let table = "Chat_\(session.hash)"
+        let columns = messageColumns(for: table, db: db)
+        let sql = "SELECT \(columns.select) FROM \"\(table)\" ORDER BY \(columns.time) DESC, \(columns.id) DESC LIMIT ? OFFSET ?"
+        let rows = (try? db.query(sql, [.integer(Int64(limit)), .integer(Int64(offset))])) ?? []
+        var out: [ChatMessage] = []
+        out.reserveCapacity(rows.count)
+        for row in rows {
+            if let message = makeMessage(row: row, session: session) {
+                out.append(message)
+            }
+        }
+        return out.reversed()
+    }
+
+    func messageCount(for session: ChatSession) -> Int {
+        guard let db = messageDB, chatTables.contains(session.hash) else { return 0 }
+        return Int(db.scalarInt("SELECT COUNT(*) FROM \"Chat_\(session.hash)\""))
+    }
+
+    func searchMessages(in session: ChatSession, keyword: String, limit: Int = 300) -> [ChatMessage] {
+        guard let db = messageDB, chatTables.contains(session.hash), !keyword.isEmpty else { return [] }
+        let pattern = "%\(keyword)%"
+        let table = "Chat_\(session.hash)"
+        let columns = messageColumns(for: table, db: db)
+        let sql = "SELECT \(columns.select) FROM \"\(table)\" WHERE \(columns.message) LIKE ? ORDER BY \(columns.time) ASC, \(columns.id) ASC LIMIT ?"
+        let rows = (try? db.query(sql, [.text(pattern), .integer(Int64(limit))])) ?? []
+        return rows.compactMap { makeMessage(row: $0, session: session) }
+    }
+
+    func messages(for session: ChatSession, options: ExportOptions) -> [ChatMessage] {
+        guard let db = messageDB, chatTables.contains(session.hash) else { return [] }
+        let table = "Chat_\(session.hash)"
+        let columns = messageColumns(for: table, db: db)
+        let sql = "SELECT \(columns.select) FROM \"\(table)\" ORDER BY \(columns.time) ASC, \(columns.id) ASC"
+        let rows = (try? db.query(sql)) ?? []
+        var out: [ChatMessage] = []
+        out.reserveCapacity(rows.count)
+        for row in rows {
+            if let message = makeMessage(row: row, session: session) {
+                if options.includes(message.time) {
+                    out.append(message)
+                }
+            }
+        }
+        return out
+    }
+
+    private func makeMessage(row: [SQLValue], session: ChatSession) -> ChatMessage? {
+        guard row.count >= 6 else { return nil }
+        let localId = row[0].intValue ?? 0
+        let serverId = row[1].intValue ?? 0
+        let unix = row[2].intValue ?? 0
+        let type = Int(row[3].intValue ?? 0)
+        let des = Int(row[4].intValue ?? 0)
+        let raw = row[5].stringValue ?? ""
+
+        var body = raw
+        var senderId: String?
+        if session.isGroup, des != 0, let (prefix, _, rest) = splitGroupSender(body) {
+            senderId = prefix
+            body = rest
+        }
+
+        let media = MediaResolver(documentsPath: account.documentsPath,
+                                  accountHash: accountHash,
+                                  shareRoot: shareRoot,
+                                  chatHash: session.hash,
+                                  messageId: localId)
+        let decoded = MessageDecoder.decode(rawType: type, content: body, media: media)
+        let isOutgoing = des == 0 || session.usrName == account.wxid
+
+        let senderName: String
+        if isOutgoing {
+            senderName = selfName
+        } else if session.isGroup {
+            if let senderId, !senderId.isEmpty {
+                senderName = displayName(forSender: senderId, in: session)
+            } else {
+                senderName = session.displayName
+            }
+        } else {
+            senderName = session.displayName
+        }
+
+        return ChatMessage(id: localId,
+                           serverId: serverId,
+                           time: Date(timeIntervalSince1970: TimeInterval(unix)),
+                           rawType: type,
+                           kind: decoded.kind,
+                           isOutgoing: isOutgoing,
+                           senderId: senderId,
+                           senderName: senderName,
+                           text: decoded.text,
+                           title: decoded.title,
+                           subtitle: decoded.subtitle,
+                           linkURL: decoded.linkURL,
+                           imagePath: decoded.imagePath,
+                           thumbPath: decoded.thumbPath,
+                           mediaPath: decoded.mediaPath,
+                           voiceSeconds: decoded.voiceSeconds,
+                           appType: decoded.appType,
+                           rawContent: raw)
+    }
+
+    /// Group messages from other members start with "wxid:\n".
+    private func splitGroupSender(_ content: String) -> (sender: String, marker: String, rest: String)? {
+        guard let range = content.range(of: ":\n") else { return nil }
+        let prefix = String(content[..<range.lowerBound])
+        guard !prefix.isEmpty, prefix.count <= 64 else { return nil }
+        guard !prefix.contains("<"), !prefix.contains(">") else { return nil }
+        if prefix.rangeOfCharacter(from: .whitespacesAndNewlines) != nil { return nil }
+        let rest = String(content[range.upperBound...])
+        return (sender: prefix, marker: ":\n", rest: rest)
+    }
+
+    // MARK: - Avatars
+
+    func avatarPath(for session: ChatSession) -> String? {
+        MediaResolver.avatarPath(documentsPath: account.documentsPath,
+                                 accountHash: accountHash,
+                                 shareRoot: shareRoot,
+                                 contactHash: session.hash)
+    }
+
+    func accountAvatarPath() -> String? {
+        let candidates = [account.wxid, accountHash].compactMap { $0 }
+        for value in candidates {
+            let hash = value.count == 32 ? value : md5Hex(value)
+            if let path = MediaResolver.avatarPath(documentsPath: account.documentsPath,
+                                                   accountHash: accountHash,
+                                                   shareRoot: shareRoot,
+                                                   contactHash: hash) {
+                return path
+            }
+        }
+        return nil
+    }
+}
