@@ -41,11 +41,8 @@ struct AvatarView: View {
                 return
             }
             let loaded = await Task.detached(priority: .utility) {
-                UIImage(contentsOfFile: path)
+                LocalImageLoader.load(candidates: [path])
             }.value
-            if let loaded {
-                ImageCache.shared.store(loaded, for: path)
-            }
             image = loaded
         }
         .accessibilityHidden(true)
@@ -97,11 +94,8 @@ struct LocalImage: View {
                 return
             }
             let loaded = await Task.detached(priority: .utility) {
-                UIImage(contentsOfFile: path)
+                LocalImageLoader.load(candidates: [path])
             }.value
-            if let loaded {
-                ImageCache.shared.store(loaded, for: path)
-            }
             image = loaded
         }
     }

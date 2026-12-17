@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct InfoRow: View {
     let title: String
@@ -27,6 +28,8 @@ struct InfoRow: View {
 struct SettingsView: View {
     @EnvironmentObject private var app: AppModel
     @State private var showClearConfirm = false
+    @State private var showDictImporter = false
+    @State private var dictStatus = WXMessageDictionary.shared.statusText
 
     private var version: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
@@ -77,6 +80,20 @@ struct SettingsView: View {
             }
 
             Section {
+                InfoRow(title: "状态", value: dictStatus, mono: false)
+                Button {
+                    showDictImporter = true
+                } label: {
+                    Label("导入 MsgDict.zstd", systemImage: "square.and.arrow.down")
+                }
+                Text("新版微信用 zstd 字典压缩长文本、文件/链接消息和表情 XML；字典在微信 App 里。可以自动从 WeChat.app 读取，也可以从微信 IPA 的 Payload/WeChat.app/MsgDict.zstd 取出后在这里导入。导入后重新连接即可生效。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("消息压缩字典")
+            }
+
+            Section {
                 Button {
                     showClearConfirm = true
                 } label: {
@@ -106,6 +123,20 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("设置")
+        .fileImporter(isPresented: $showDictImporter, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                let message = WXMessageDictionary.shared.importFile(at: url)
+                dictStatus = WXMessageDictionary.shared.statusText
+                app.notice = message
+                if WXMessageDictionary.shared.dictionary() != nil {
+                    app.connect()
+                }
+            case .failure(let error):
+                app.notice = "选择文件失败：\(error.localizedDescription)"
+            }
+        }
         .alert("清理数据库快照？", isPresented: $showClearConfirm) {
             Button("清理", role: .destructive) {
                 app.clearSnapshots()

@@ -435,9 +435,17 @@ enum HTMLExporter {
         case .voice:
             var inner = "语音"
             if let seconds = message.voiceSeconds { inner += " \(seconds)″" }
-            if options.includeVoices, let source = message.mediaPath,
-               let relative = collector.copyMedia(source: source, messageId: message.id, suffix: ".aud") {
-                inner += " · <a href=\"../\(escapeAttr(relative))\">音频</a>"
+            if options.includeVoices, let source = message.mediaPath {
+                var relative: String?
+                if let wav = SilkAudio.decodeToWAV(path: source) {
+                    relative = collector.copyData(wav, messageId: message.id, suffix: ".wav")
+                }
+                if relative == nil {
+                    relative = collector.copyMedia(source: source, messageId: message.id, suffix: ".aud")
+                }
+                if let relative {
+                    inner += " · <a href=\"../\(escapeAttr(relative))\">音频</a>"
+                }
             }
             return "<div class=\"bubble placeholder\">🎙 \(inner)</div>"
 
@@ -463,9 +471,12 @@ enum HTMLExporter {
 
         case .emoji:
             if options.includeStickers,
-               let data = LocalImageLoader.exportableData(candidates: [message.thumbPath, message.imagePath]),
-               let relative = collector.copyData(data, messageId: message.id, suffix: "_sticker.jpg") {
-                return "<img class=\"sticker\" src=\"../\(escapeAttr(relative))\" alt=\"表情\" loading=\"lazy\">"
+               let data = LocalImageLoader.exportableData(candidates: [message.thumbPath, message.imagePath]) {
+                let isGIF = data.count >= 4 && data.prefix(4) == Data([0x47, 0x49, 0x46, 0x38])
+                let suffix = isGIF ? "_sticker.gif" : "_sticker.jpg"
+                if let relative = collector.copyData(data, messageId: message.id, suffix: suffix) {
+                    return "<img class=\"sticker\" src=\"../\(escapeAttr(relative))\" alt=\"表情\" loading=\"lazy\">"
+                }
             }
             return "<div class=\"bubble placeholder\">[动画表情]</div>"
 
@@ -494,7 +505,15 @@ enum HTMLExporter {
             let title = message.title ?? message.text
             var sub = ""
             if let detail = message.subtitle { sub = "<div class=\"card-sub\">\(escapeHTML(detail))</div>" }
-            return "<div class=\"bubble card\"><div class=\"card-title\">📄 \(escapeHTML(title))</div>\(sub)</div>"
+            let card = "<div class=\"card-title\">📄 \(escapeHTML(title))</div>\(sub)"
+            if let source = message.mediaPath {
+                let ext = (source as NSString).pathExtension
+                let suffix = "." + (ext.isEmpty ? "file" : ext)
+                if let relative = collector.copyMedia(source: source, messageId: message.id, suffix: suffix) {
+                    return "<a class=\"bubble card\" href=\"../\(escapeAttr(relative))\">\(card)</a>"
+                }
+            }
+            return "<div class=\"bubble card\">\(card)</div>"
 
         case .music:
             let title = message.title ?? message.text
@@ -601,10 +620,18 @@ enum HTMLExporter {
             guard PathTool.exists(source), PathTool.fileSize(source) > 0 else { return nil }
             try? manager.createDirectory(at: avatarsDir, withIntermediateDirectories: true)
             if !PathTool.exists(target.path) {
-                do {
-                    try manager.copyItem(atPath: source, toPath: target.path)
-                } catch {
-                    return nil
+                if let data = LocalImageLoader.exportableData(candidates: [source]) {
+                    do {
+                        try data.write(to: target, options: [])
+                    } catch {
+                        return nil
+                    }
+                } else {
+                    do {
+                        try WeChatAccountStore.copyFileContents(from: source, to: target.path)
+                    } catch {
+                        return nil
+                    }
                 }
                 fileCount += 1
             }

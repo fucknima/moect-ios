@@ -23,7 +23,19 @@ struct DecodedContent {
 }
 
 enum MessageDecoder {
-    static func decode(rawType: Int, content: String, media: MediaResolver) -> DecodedContent {
+    static func decode(rawType: Int, content: String, media: MediaResolver, bodyUnavailable: Bool = false) -> DecodedContent {
+        if bodyUnavailable && content.isEmpty {
+            switch rawType {
+            case 1:
+                return DecodedContent(kind: .text, text: "[压缩文本 · 缺少微信字典]", rawContent: "")
+            case 47:
+                return DecodedContent(kind: .emoji, text: "[动画表情]", thumbPath: media.openDataThumb(), rawContent: "")
+            case 49:
+                return DecodedContent(kind: .other, text: "[压缩消息 · 缺少微信字典]", rawContent: "")
+            default:
+                break
+            }
+        }
         switch rawType {
         case 1:
             return DecodedContent(kind: .text, text: content, rawContent: content)
@@ -101,10 +113,11 @@ enum MessageDecoder {
         if let root = WeChatXML.parse(content), let node = root.find("emoji") {
             subtitle = node.attr("md5")
         }
+        let sticker = media.stickerFile(md5: subtitle)
         return DecodedContent(kind: .emoji,
                               text: "[动画表情]",
                               subtitle: subtitle,
-                              thumbPath: media.openDataThumb(),
+                              thumbPath: sticker ?? media.openDataThumb(),
                               rawContent: content)
     }
 
@@ -261,6 +274,7 @@ enum MessageDecoder {
                                   text: "[文件] \(name)",
                                   title: title.isEmpty ? nil : title,
                                   subtitle: sizeText ?? (des.isEmpty ? nil : des),
+                                  mediaPath: media.fileAttachment(),
                                   appType: appType,
                                   rawContent: content)
         case 8:

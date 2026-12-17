@@ -135,6 +135,32 @@ final class SandboxBroker: @unchecked Sendable {
         }
     }
 
+    /// Grant a path through the LocalStorage `fid=<inode>` route when the
+    /// Photos traversal cannot be used (app bundle containers, App Group
+    /// containers whose traversal fails). Keeps the handle in the same pool.
+    func grantByInode(_ path: String, quiet: Bool = false) -> Bool {
+        let key = PathTool.canonical(path)
+        return queue.sync {
+            if handles[key] != nil {
+                touchLocked(key)
+                return true
+            }
+            evictIfNeededLocked()
+            var method: NSString?
+            let handle = WCHotd0gGrantByInode(key, &method)
+            let methodText = method.map { $0 as String } ?? ""
+            if handle >= 0 {
+                handles[key] = handle
+                order.append(key)
+                methods[key] = methodText.isEmpty ? "inode" : methodText
+                if !quiet { Log.info("inode grant \(PathTool.short(key)) → \(handle)") }
+                return true
+            }
+            if !quiet { Log.info("inode grant failed \(PathTool.short(key)): \(methodText)") }
+            return false
+        }
+    }
+
     // MARK: - State / diagnostics
 
     func releaseAll() {

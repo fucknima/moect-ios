@@ -32,6 +32,18 @@ Moect (inspiration and schema notes)
   project takes its name and feature direction from. No Python code from
   Moect is included; the iOS implementation is written in Swift.
 
+zstd
+  https://github.com/facebook/zstd (v1.5.7, decoder-only single-file build)
+  Copyright (c) Meta Platforms, Inc. and affiliates.
+  License: BSD-3-Clause OR GPL-2.0. Vendor/zstd/zstddeclib.c decompresses
+  message bodies and the wrapped MsgDict resource (dictionary mode included).
+
+SILK SDK v1.0.9 decoder sources
+  https://github.com/kn007/silk-v3-decoder (silk/interface, silk/src)
+  Copyright (c) 2006-2012, Skype Limited; wrapper MIT (c) 2020 Karl Chen.
+  License: SILK SDK License (BSD-style, see headers in Vendor/silk).
+  Vendor/silk decodes WeChat .aud voice messages to PCM.
+
 WechatExporter (iOS schema reference)
   https://github.com/BlueMatthew/WechatExporter
   License: GPL-2.0. Used as a reference for the iOS WeChat file layout and

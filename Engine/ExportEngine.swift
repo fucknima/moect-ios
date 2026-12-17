@@ -77,6 +77,8 @@ enum ExportEngine {
             fileCount = result.fileCount
         }
 
+        Log.info("export: format=\(options.format) sessions=\(request.sessions.count) messages=\(messageCount) files=\(fileCount)")
+
         var shareURL = primaryFileURL ?? folderURL
         var isZip = false
         if options.packageZip {
@@ -88,6 +90,7 @@ enum ExportEngine {
         }
 
         let size = sizeOfItem(shareURL)
+        Log.info("export done: zip=\(isZip) bytes=\(size) path=\(shareURL.lastPathComponent) messages=\(messageCount)")
         progress(1.0, "完成")
         return ExportOutput(folderURL: folderURL,
                             shareURL: shareURL,

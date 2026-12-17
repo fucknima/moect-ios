@@ -15,6 +15,7 @@
 #import <unistd.h>
 #import <sys/fsgetpath.h>
 #import <sys/mount.h>
+#import <sys/stat.h>
 #import <limits.h>
 #import <libkern/OSByteOrder.h>
 
@@ -562,7 +563,8 @@ BOOL WCHotd0gCanReach(NSString *path) {
     if (!path.length) return NO;
     return [path hasPrefix:@"/private/var/mobile/Library"] ||
            [path hasPrefix:WCHContainersRoot] || [path isEqualToString:WCHMediaRoot] ||
-           [path hasPrefix:[WCHMediaRoot stringByAppendingString:@"/"]];
+           [path hasPrefix:[WCHMediaRoot stringByAppendingString:@"/"]] ||
+           [path hasPrefix:@"/private/var/containers/Bundle/Application"];
 }
 
 /// 微信容器这类路径走 PhotosFileProvider 的相对穿越；Media 同理。
@@ -582,6 +584,13 @@ static NSDictionary<NSString *, NSString *> *WCHMappingForPath(NSString *path) {
     if ([path hasPrefix:[WCHMediaRoot stringByAppendingString:@"/"]]) {
         NSString *suffix = [path substringFromIndex:WCHMediaRoot.length];
         return @{@"provider": provider, @"item": [@"../../../../../Media" stringByAppendingString:suffix]};
+    }
+    // App bundles moved out of /private/var/mobile/Containers on newer iOS
+    // (MsgDict.zstd lives in WeChat.app). Reuse the same PhotosFileProvider
+    // traversal, going two extra levels up to /private/var.
+    if ([path hasPrefix:@"/private/var/containers/"]) {
+        NSString *suffix = [path substringFromIndex:@"/private/var/".length];
+        return @{@"provider": provider, @"item": [@"../../../../../../" stringByAppendingString:suffix]};
     }
     return nil;
 }
@@ -773,3 +782,62 @@ NSString *WCHotd0gDiagnostics(void) {
     [out appendFormat:@"reach: /private/var/mobile/Containers, /private/var/mobile/Media\n"];
     return out;
 }
+
+#pragma mark - Bundle lookup / inode grant (Moect additions)
+
+static id WCHCallClass0(Class cls, NSString *name) {
+    SEL sel = NSSelectorFromString(name);
+    Method method = class_getClassMethod(cls, sel);
+    if (!method) return nil;
+    IMP imp = method_getImplementation(method);
+    id (*fn)(id, SEL) = (id (*)(id, SEL))imp;
+    return fn((id)cls, sel);
+}
+
+static id WCHCall0(id obj, NSString *name) {
+    SEL sel = NSSelectorFromString(name);
+    if (![obj respondsToSelector:sel]) return nil;
+    IMP imp = [obj methodForSelector:sel];
+    if (!imp) return nil;
+    id (*fn)(id, SEL) = (id (*)(id, SEL))imp;
+    return fn(obj, sel);
+}
+
+static id WCHCall1(id obj, NSString *name, id arg) {
+    SEL sel = NSSelectorFromString(name);
+    if (![obj respondsToSelector:sel]) return nil;
+    IMP imp = [obj methodForSelector:sel];
+    if (!imp) return nil;
+    id (*fn)(id, SEL, id) = (id (*)(id, SEL, id))imp;
+    return fn(obj, sel, arg);
+}
+
+/// WeChat.app bundle path via LSApplicationWorkspace (private API, guarded).
+NSString *WCHWeChatBundlePath(void) {
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    if (!workspaceClass) return nil;
+    id workspace = WCHCallClass0(workspaceClass, @"defaultWorkspace");
+    if (!workspace) return nil;
+    id url = WCHCall1(workspace, @"URLForApplicationWithBundleIdentifier:", @"com.tencent.xin");
+    if ([url isKindOfClass:[NSURL class]]) return [(NSURL *)url path];
+    id proxy = WCHCall1(workspace, @"applicationProxyForIdentifier:", @"com.tencent.xin");
+    if (!proxy) proxy = WCHCall1(workspace, @"applicationInfoForApplicationIdentifier:", @"com.tencent.xin");
+    if (proxy) {
+        id value = WCHCall0(proxy, @"bundleURL");
+        if ([value isKindOfClass:[NSURL class]]) return [(NSURL *)value path];
+        if ([value isKindOfClass:[NSString class]]) return (NSString *)value;
+    }
+    return nil;
+}
+
+/// Grant whatever is at `path` by its inode through LocalStorage `fid=` route.
+int64_t WCHotd0gGrantByInode(NSString *path, NSString **method) {
+    if (!path.length) return -14;
+    struct stat info;
+    if (stat(path.fileSystemRepresentation, &info) != 0) {
+        if (method) *method = [NSString stringWithFormat:@"stat failed (errno=%d)", errno];
+        return -14;
+    }
+    return WCHotd0gGrantFID((int64_t)info.st_ino, method);
+}
+

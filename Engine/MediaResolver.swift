@@ -71,18 +71,76 @@ struct MediaResolver {
     /// Avatar for a contact hash. Tries both the App Group share tree and
     /// the account's own session/headImg folder.
     static func avatarPath(documentsPath: String, accountHash: String, shareRoot: String?, contactHash: String) -> String? {
-        var candidates: [String] = []
-        if let shareRoot {
-            candidates.append(PathTool.join(shareRoot, "\(accountHash)/session/headImg/\(contactHash).pic"))
-            candidates.append(PathTool.join(shareRoot, "session/headImg/\(contactHash).pic"))
-            candidates.append(PathTool.join(shareRoot, "\(contactHash).pic"))
+        let containerPath = PathTool.parent(of: PathTool.parent(of: documentsPath))
+        return AvatarResolver.shared.avatar(contactHash: contactHash,
+                                            documentsPath: documentsPath,
+                                            accountHash: accountHash,
+                                            shareRoot: shareRoot,
+                                            containerPath: containerPath)
+    }
+
+    var containerPath: String {
+        PathTool.parent(of: PathTool.parent(of: documentsPath))
+    }
+
+    /// Local file for an app-message attachment (type 49 / appmsg type 6).
+    /// WeChat keeps downloaded files under OpenData/<chatHash>/<MesLocalID>
+    /// either as a single file or as a directory holding the named file.
+    func fileAttachment() -> String? {
+        let openData = PathTool.join(documentsPath, "OpenData/\(chatHash)")
+        let direct = PathTool.join(openData, "\(messageId)")
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: direct, isDirectory: &isDir) {
+            if !isDir.boolValue {
+                if PathTool.fileSize(direct) > 0 { return direct }
+            } else if let inside = firstRegularFile(in: direct, depth: 0) {
+                return inside
+            }
         }
-        candidates.append(PathTool.join(documentsPath, "session/headImg/\(contactHash).pic"))
-        candidates.append(PathTool.join(documentsPath, "headImg/\(contactHash).pic"))
-        for path in candidates where PathTool.exists(path) && PathTool.fileSize(path) > 0 {
-            return path
+        for suffix in [".file", ".dat", ".zip", ".pdf"] {
+            let p = direct + suffix
+            if fm.fileExists(atPath: p, isDirectory: &isDir), !isDir.boolValue, PathTool.fileSize(p) > 0 {
+                return p
+            }
+        }
+        if let entries = try? fm.contentsOfDirectory(atPath: openData) {
+            for entry in entries.sorted() where entry.hasPrefix("\(messageId)") {
+                let lower = entry.lowercased()
+                if lower.hasSuffix(".pic") || lower.hasSuffix(".pic_thum") || lower.hasSuffix(".pic_hd") { continue }
+                let p = PathTool.join(openData, entry)
+                if fm.fileExists(atPath: p, isDirectory: &isDir), !isDir.boolValue, PathTool.fileSize(p) > 0 {
+                    return p
+                }
+            }
         }
         return nil
+    }
+
+    private func firstRegularFile(in dir: String, depth: Int) -> String? {
+        guard depth <= 2 else { return nil }
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return nil }
+        var subdirs: [String] = []
+        for entry in entries.sorted() {
+            let p = PathTool.join(dir, entry)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: p, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                subdirs.append(p)
+            } else if PathTool.fileSize(p) > 0 {
+                return p
+            }
+        }
+        for sub in subdirs {
+            if let found = firstRegularFile(in: sub, depth: depth + 1) { return found }
+        }
+        return nil
+    }
+
+    func stickerFile(md5: String?) -> String? {
+        guard let md5, md5.count == 32 else { return nil }
+        return StickerResolver.shared.sticker(md5: md5, containerPath: containerPath)
     }
 
     private func firstExisting(_ candidates: [String]) -> String? {

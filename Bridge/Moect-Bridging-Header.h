@@ -11,5 +11,7 @@
 
 #import <Foundation/Foundation.h>
 #import "WCHotd0g.h"
+#import "MoectZstd.h"
+#import "MoectSilk.h"
 
 #endif /* Moect_Bridging_Header_h */

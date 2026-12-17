@@ -38,4 +38,10 @@ void WCHotd0gClearBackoff(void);
 /// 一次性诊断文本：连接、引导、载体 blob、最近一次授权的解析结果。
 NSString *WCHotd0gDiagnostics(void);
 
+/// Moect: WeChat.app 包路径（LSApplicationWorkspace，私有 API，带防护；拿不到返回 nil）。
+NSString *_Nullable WCHWeChatBundlePath(void);
+
+/// Moect: 绕过 Photos 相对穿越，直接按 inode 走 LocalStorage 的 `fid=` 路由授权 path。
+int64_t WCHotd0gGrantByInode(NSString *path, NSString *_Nullable *_Nullable method);
+
 NS_ASSUME_NONNULL_END

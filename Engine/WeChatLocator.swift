@@ -148,6 +148,16 @@ enum WeChatLocator {
             result.steps.append(LocateStep(title: "头像共享目录", ok: false, detail: "未定位，头像使用占位图"))
         }
 
+        // 5b. WCDB zstd dictionary (long message bodies / appmsg XML).
+        progress("检查消息压缩字典…")
+        if let dict = WXMessageDictionary.shared.prepare(containerPath: usedContainers.first, shareRoot: result.shareRoot) {
+            result.steps.append(LocateStep(title: "消息压缩字典", ok: true,
+                                           detail: "已加载（\(dict.count) 字节，id \(WXMessageDictionary.shared.dictionaryID(in: dict) ?? 0)）"))
+        } else {
+            result.steps.append(LocateStep(title: "消息压缩字典", ok: false,
+                                           detail: "未加载：长消息/文件/表情会显示占位（\(WXMessageDictionary.shared.statusText)）"))
+        }
+
         // 6. Final read check for every granted container.
         var unreadable: [String] = []
         for container in usedContainers {
@@ -270,7 +280,7 @@ enum WeChatLocator {
             do {
                 _ = try broker.access(path)
             } catch {
-                continue
+                guard broker.grantByInode(path) else { continue }
             }
             let identifier = metadataIdentifier(at: path)
             var match = identifier == wechatGroupID

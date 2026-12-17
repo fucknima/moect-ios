@@ -24,12 +24,13 @@ targets:
       - path: Engine
       - path: Bridge
       - path: Resources
+      - path: Vendor
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kestrel.moect
         PRODUCT_NAME: Moect
-        MARKETING_VERSION: "2.0.5"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "2.0.6"
+        CURRENT_PROJECT_VERSION: "10"
         INFOPLIST_FILE: App/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/Moect.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: Bridge/Moect-Bridging-Header.h
@@ -43,6 +44,9 @@ targets:
         HEADER_SEARCH_PATHS:
           - "$(inherited)"
           - "$(PROJECT_DIR)/Bridge"
+          - "$(PROJECT_DIR)/Vendor/zstd"
+          - "$(PROJECT_DIR)/Vendor/silk/interface"
+          - "$(PROJECT_DIR)/Vendor/silk/src"
         OTHER_LDFLAGS:
           - "$(inherited)"
           - "-lsqlite3"

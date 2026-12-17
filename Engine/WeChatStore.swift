@@ -501,7 +501,7 @@ final class WeChatAccountStore {
             let unix = lastRow[0].intValue ?? 0
             if unix > 0 { lastTime = Date(timeIntervalSince1970: TimeInterval(unix)) }
             let des = Int(lastRow[1].intValue ?? 0)
-            let raw = lastRow[2].stringValue ?? ""
+            let raw = MessageBodyDecoder.decode(lastRow[2]).text
             let type = Int(lastRow[3].intValue ?? 0)
             let msgId = lastRow[4].intValue ?? 0
             lastText = previewText(raw: raw, type: type, des: des, isGroup: isGroup,
@@ -612,19 +612,32 @@ final class WeChatAccountStore {
         let id: String
         let time: String
         let message: String
+        let hasCompression: Bool
     }
 
     /// Resolve the six columns we need against the table's real schema, so a
     /// casing or naming change does not silently empty the chat. Falls back
     /// to the classic names when anything looks unfamiliar.
     private func messageColumns(for table: String, db: SQLiteDB) -> MessageColumnSet {
-        if let cached = messageSelectCache[table] { return cached }
-        let fallback = MessageColumnSet(select: WeChatAccountStore.messageColumns,
-                                        id: "\"MesLocalID\"",
-                                        time: "\"CreateTime\"",
-                                        message: "\"Message\"")
+        let cacheKey = table + "|" + db.path
+        if let cached = messageSelectCache[cacheKey] { return cached }
         let actual = db.columnNames(of: table)
         let lower = actual.map { $0.lowercased() }
+        // WCDB stores the compression flag for a compressed column in
+        // WCDB_CT_<column> (2 = zstd dictionary, 4 = plain zstd).
+        var ctColumn: String?
+        if let index = lower.firstIndex(where: { $0.hasPrefix("wcdb_ct_") && ($0.contains("message") || $0.contains("content") || $0.contains("msg")) }) {
+            ctColumn = actual[index].replacingOccurrences(of: "\"", with: "\"\"")
+        }
+        func columnSet(_ picked: [String]) -> MessageColumnSet {
+            var parts = picked
+            if let ctColumn { parts.append("\"\(ctColumn)\"") }
+            return MessageColumnSet(select: parts.joined(separator: ", "),
+                                    id: picked[0],
+                                    time: picked[2],
+                                    message: picked[5],
+                                    hasCompression: ctColumn != nil)
+        }
         let aliases: [[String]] = [
             ["meslocalid", "local_id", "msg_local_id", "message_local_id"],
             ["messvrid", "server_id", "msg_svr_id", "svr_id"],
@@ -636,17 +649,15 @@ final class WeChatAccountStore {
         var picked: [String] = []
         for options in aliases {
             guard let index = lower.firstIndex(where: { options.contains($0) }) else {
-                messageSelectCache[table] = fallback
+                let fallback = columnSet(["\"MesLocalID\"", "\"MesSvrID\"", "\"CreateTime\"", "\"Type\"", "\"Des\"", "\"Message\""])
+                messageSelectCache[cacheKey] = fallback
                 return fallback
             }
             let escaped = actual[index].replacingOccurrences(of: "\"", with: "\"\"")
             picked.append("\"\(escaped)\"")
         }
-        let result = MessageColumnSet(select: picked.joined(separator: ", "),
-                                      id: picked[0],
-                                      time: picked[2],
-                                      message: picked[5])
-        messageSelectCache[table] = result
+        let result = columnSet(picked)
+        messageSelectCache[cacheKey] = result
         return result
     }
 
@@ -773,7 +784,9 @@ final class WeChatAccountStore {
         let unix = row[2].intValue ?? 0
         let type = Int(row[3].intValue ?? 0)
         let des = Int(row[4].intValue ?? 0)
-        let raw = row[5].stringValue ?? ""
+        let compressionType: Int? = row.count >= 7 ? Int(row[6].intValue ?? 0) : nil
+        let decodedBody = MessageBodyDecoder.decode(row[5], compressionType: compressionType)
+        let raw = decodedBody.text
 
         var body = raw
         var senderId: String?
@@ -787,7 +800,7 @@ final class WeChatAccountStore {
                                   shareRoot: shareRoot,
                                   chatHash: session.hash,
                                   messageId: localId)
-        let decoded = MessageDecoder.decode(rawType: type, content: body, media: media)
+        let decoded = MessageDecoder.decode(rawType: type, content: body, media: media, bodyUnavailable: decodedBody.failed)
         let isOutgoing = des == 0 || session.usrName == account.wxid
 
         let senderName: String

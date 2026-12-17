@@ -11,6 +11,11 @@ struct ImagePreviewTarget: Identifiable {
     let paths: [String?]
 }
 
+struct FilePreviewTarget: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 struct ChatView: View {
     @EnvironmentObject private var app: AppModel
     let session: ChatSession
@@ -24,6 +29,7 @@ struct ChatView: View {
     @State private var searchPending = false
     @State private var exportTarget: ExportTarget?
     @State private var previewTarget: ImagePreviewTarget?
+    @State private var filePreviewTarget: FilePreviewTarget?
     @State private var scrollToken = 0
 
     private let pageSize = 200
@@ -75,8 +81,17 @@ struct ChatView: View {
         .sheet(item: $previewTarget) { target in
             ImagePreviewSheet(paths: target.paths)
         }
+        .sheet(item: $filePreviewTarget) { target in
+            PreviewSheet(url: target.url)
+        }
         .task {
             await loadInitial()
+        }
+        .onChange(of: VoicePlayer.shared.playbackError) { _, message in
+            if let message, !message.isEmpty {
+                app.notice = message
+                VoicePlayer.shared.playbackError = nil
+            }
         }
     }
 
@@ -115,6 +130,9 @@ struct ChatView: View {
                                       session: session,
                                       onImageTap: { paths in
                                           previewTarget = ImagePreviewTarget(paths: paths)
+                                      },
+                                      onFileTap: { url in
+                                          filePreviewTarget = FilePreviewTarget(url: url)
                                       })
                     }
                     if messages.isEmpty {
@@ -176,6 +194,9 @@ struct ChatView: View {
                                   session: session,
                                   onImageTap: { paths in
                                       previewTarget = ImagePreviewTarget(paths: paths)
+                                  },
+                                  onFileTap: { url in
+                                      filePreviewTarget = FilePreviewTarget(url: url)
                                   })
                 }
             }
@@ -276,9 +297,11 @@ struct TimeSeparator: View {
 
 struct MessageBubble: View {
     @EnvironmentObject private var app: AppModel
+    @ObservedObject var voicePlayer = VoicePlayer.shared
     let message: ChatMessage
     let session: ChatSession
     let onImageTap: ([String?]) -> Void
+    var onFileTap: ((URL) -> Void)? = nil
 
     private var imageCandidates: [String?] {
         [message.imagePath, message.thumbPath]
@@ -340,6 +363,13 @@ struct MessageBubble: View {
         return session.avatarPath
     }
 
+    private var voiceIconName: String {
+        guard let path = message.mediaPath else { return "waveform.slash" }
+        if voicePlayer.playingPath == path { return "pause.circle.fill" }
+        if voicePlayer.loadingPath == path { return "ellipsis.circle" }
+        return "waveform"
+    }
+
     private var bubbleBackground: Color {
         message.isOutgoing ? Color(red: 0.58, green: 0.92, blue: 0.40) : Color(.systemBackground)
     }
@@ -371,18 +401,26 @@ struct MessageBubble: View {
             }
 
         case .voice:
-            bubble {
-                HStack(spacing: 6) {
-                    Image(systemName: "waveform")
-                    Text(message.voiceSeconds.map { "语音 \($0)″" } ?? "语音")
-                    if message.mediaPath != nil {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+            Button {
+                if let path = message.mediaPath {
+                    voicePlayer.toggle(path: path)
                 }
-                .foregroundStyle(bubbleTextColor)
+            } label: {
+                bubble {
+                    HStack(spacing: 6) {
+                        Image(systemName: voiceIconName)
+                        Text(message.voiceSeconds.map { "语音 \($0)″" } ?? "语音")
+                        if message.mediaPath == nil {
+                            Text("无音频文件")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(bubbleTextColor)
+                }
             }
+            .buttonStyle(.plain)
+            .disabled(message.mediaPath == nil)
 
         case .video:
             VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
@@ -401,7 +439,12 @@ struct MessageBubble: View {
 
         case .emoji:
             if let thumb = message.thumbPath {
-                MessageImageView(paths: [thumb], maxWidth: 130, maxHeight: 130)
+                Button {
+                    onImageTap([thumb])
+                } label: {
+                    MessageImageView(paths: [thumb], maxWidth: 130, maxHeight: 130)
+                }
+                .buttonStyle(.plain)
             } else {
                 bubble { Text("[动画表情]").foregroundStyle(bubbleTextColor) }
             }
@@ -416,7 +459,15 @@ struct MessageBubble: View {
             card(title: message.title ?? message.text, detail: message.subtitle, symbol: "link", url: message.linkURL)
 
         case .file:
-            card(title: message.title ?? message.text, detail: message.subtitle, symbol: "doc")
+            Button {
+                if let path = message.mediaPath {
+                    onFileTap?(URL(fileURLWithPath: path))
+                }
+            } label: {
+                card(title: message.title ?? message.text, detail: message.subtitle, symbol: "doc")
+            }
+            .buttonStyle(.plain)
+            .disabled(message.mediaPath == nil)
 
         case .music:
             card(title: message.title ?? message.text, detail: message.subtitle, symbol: "music.note", url: message.linkURL)
