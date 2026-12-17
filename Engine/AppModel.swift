@@ -119,8 +119,8 @@ final class AppModel: ObservableObject {
                 try newStore.prepare()
                 let loaded = newStore.loadSessions()
                 await MainActor.run { [weak self] in
-                    guard let self else { newStore.close(); return }
-                    self.store?.close()
+                    guard let self else { newStore.closeDatabases(); return }
+                    self.store?.closeDatabases()
                     self.store = newStore
                     self.storeAccountID = account.id
                     self.sessions = loaded
@@ -171,7 +171,7 @@ final class AppModel: ObservableObject {
     // MARK: - Maintenance
 
     func clearSnapshots() {
-        store?.close()
+        store?.closeDatabases()
         store = nil
         storeAccountID = nil
         try? FileManager.default.removeItem(at: AppSettings.snapshotsURL)

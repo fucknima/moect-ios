@@ -20,7 +20,7 @@ enum ExportEngine {
     static func run(request: ExportRequest, progress: @escaping (Double, String) -> Void) throws -> ExportOutput {
         let store = WeChatAccountStore(account: request.account, shareRoot: request.shareRoot)
         try store.prepare()
-        defer { store.close() }
+        defer { store.closeDatabases() }
 
         let manager = FileManager.default
         try manager.createDirectory(at: AppSettings.exportsURL, withIntermediateDirectories: true)

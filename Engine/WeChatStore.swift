@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import Darwin
 
 enum WeChatStoreError: LocalizedError {
     case encryptedDatabase
@@ -31,8 +32,9 @@ final class WeChatAccountStore {
     let accountHash: String
     let selfName: String
 
-    private let snapshotDir: String
-    private let messagePath: String
+    private var snapshotDir: String
+    private var messagePath: String
+    private let snapshotUnique: String
     private var messageDB: SQLiteDB?
     private var contactDB: SQLiteDB?
     private var sessionDB: SQLiteDB?
@@ -47,16 +49,18 @@ final class WeChatAccountStore {
         self.shareRoot = shareRoot
         self.accountHash = account.folderHash
         let unique = account.id + "-" + String(UUID().uuidString.prefix(8))
-        self.snapshotDir = AppSettings.snapshotsURL.appendingPathComponent(unique, isDirectory: true).path
-        self.messagePath = PathTool.join(snapshotDir, "DB/MM.sqlite")
+        self.snapshotUnique = unique
+        let defaultDir = AppSettings.snapshotsURL.appendingPathComponent(unique, isDirectory: true).path
+        self.snapshotDir = defaultDir
+        self.messagePath = PathTool.join(defaultDir, "DB/MM.sqlite")
         self.selfName = account.nickname?.isEmpty == false ? account.nickname! : "我"
     }
 
     deinit {
-        close()
+        closeDatabases()
     }
 
-    func close() {
+    func closeDatabases() {
         messageDB?.close()
         contactDB?.close()
         sessionDB?.close()
@@ -70,6 +74,7 @@ final class WeChatAccountStore {
 
     func prepare() throws {
         guard account.isPlainDatabase else { throw WeChatStoreError.encryptedDatabase }
+        try prepareSnapshotDirectory()
         // The sandbox extension can be missing or stale; the probe is the DB
         // file itself (a real read), not the directory (listing alone can be
         // allowed by the Containers tree grant without letting us read data).
@@ -103,37 +108,102 @@ final class WeChatAccountStore {
         Log.info("store ready \(account.id): contacts=\(contacts.count) chatTables=\(chatTables.count)")
     }
 
-    /// Plain open/read/write copy. `FileManager.copyItem` goes through
-    /// copyfile(3) and metadata preservation, which can be refused with
-    /// "no permission to access DB" under a sandbox extension that only
-    /// allows file data reads; reading the bytes ourselves works there.
-    static func copyFileContents(from source: String, to target: String) throws {
-        guard let input = FileHandle(forReadingAtPath: source) else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
-                          userInfo: [NSLocalizedDescriptionKey: "无法打开 \(PathTool.name(of: source))"])
-        }
-        defer { try? input.close() }
+    /// Pick a writable place for the snapshot: Library/Caches first, then
+    /// Documents, then tmp. Each candidate is created and write-tested so a
+    /// surprising failure names the directory and the errno instead of
+    /// surfacing later as a generic "cannot write".
+    private func prepareSnapshotDirectory() throws {
         let manager = FileManager.default
-        if manager.fileExists(atPath: target) {
-            try? manager.removeItem(atPath: target)
+        let candidates: [URL] = [
+            AppSettings.snapshotsURL.appendingPathComponent(snapshotUnique, isDirectory: true),
+            AppSettings.documentsURL.appendingPathComponent("Snapshots/\(snapshotUnique)", isDirectory: true),
+            URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("MoectSnapshots/\(snapshotUnique)", isDirectory: true),
+        ]
+        var failures: [String] = []
+        for dir in candidates {
+            let dirPath = dir.path
+            let dbDir = PathTool.join(dirPath, "DB")
+            do {
+                try manager.createDirectory(atPath: dbDir, withIntermediateDirectories: true)
+                try manager.createDirectory(atPath: PathTool.join(dirPath, "session"), withIntermediateDirectories: true)
+                let probe = PathTool.join(dbDir, ".probe")
+                try Data("ok".utf8).write(to: URL(fileURLWithPath: probe), options: [])
+                try? manager.removeItem(atPath: probe)
+                snapshotDir = dirPath
+                messagePath = PathTool.join(dirPath, "DB/MM.sqlite")
+                if dirPath != candidates[0].path {
+                    Log.info("snapshot dir fallback: \(dirPath)")
+                } else {
+                    Log.info("snapshot dir ready: \(dirPath)")
+                }
+                return
+            } catch {
+                failures.append("\(PathTool.short(dirPath))：\(error.localizedDescription)")
+            }
         }
-        guard manager.createFile(atPath: target, contents: nil),
-              let output = try? FileHandle(forWritingTo: URL(fileURLWithPath: target)) else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
-                          userInfo: [NSLocalizedDescriptionKey: "无法写入 \(PathTool.name(of: target))"])
+        throw WeChatStoreError.snapshotFailed("没有可写的快照目录（\(failures.joined(separator: "；"))）")
+    }
+
+    static func posixDescription(_ action: String, _ path: String, _ code: Int32) -> String {
+        let reason = String(cString: strerror(code))
+        if code == ENOSPC {
+            return "设备存储空间不足，\(action) \(PathTool.name(of: path)) 失败（errno 28）"
         }
-        defer { try? output.close() }
+        return "\(action) \(PathTool.name(of: path)) 失败（errno \(code)：\(reason)）"
+    }
+
+    /// Plain POSIX open/read/write copy. `FileManager.copyItem` goes through
+    /// copyfile(3) and metadata preservation, which can be refused under the
+    /// sandbox extensions hotd0g hands out; and a POSIX failure gives us an
+    /// errno to report instead of a generic Cocoa message.
+    static func copyFileContents(from source: String, to target: String) throws {
+        let input = open(source, O_RDONLY | O_CLOEXEC)
+        guard input >= 0 else {
+            let code = errno
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code),
+                          userInfo: [NSLocalizedDescriptionKey: WeChatAccountStore.posixDescription("打开", source, code)])
+        }
+        defer { close(input) }
+
+        if FileManager.default.fileExists(atPath: target) {
+            try? FileManager.default.removeItem(atPath: target)
+        }
+        let output = open(target, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+        guard output >= 0 else {
+            let code = errno
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code),
+                          userInfo: [NSLocalizedDescriptionKey: WeChatAccountStore.posixDescription("写入", target, code)])
+        }
+        defer { close(output) }
+
+        let chunkSize = 256 * 1024
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: chunkSize, alignment: 1)
+        defer { buffer.deallocate() }
         while true {
-            let chunk = try input.read(upToCount: 1 << 20) ?? Data()
-            if chunk.isEmpty { break }
-            try output.write(contentsOf: chunk)
+            let count = read(input, buffer, chunkSize)
+            if count < 0 {
+                if errno == EINTR { continue }
+                let code = errno
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code),
+                              userInfo: [NSLocalizedDescriptionKey: WeChatAccountStore.posixDescription("读取", source, code)])
+            }
+            if count == 0 { break }
+            var offset = 0
+            while offset < count {
+                let written = write(output, buffer.advanced(by: offset), count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    let code = errno
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(code),
+                                  userInfo: [NSLocalizedDescriptionKey: WeChatAccountStore.posixDescription("写入", target, code)])
+                }
+                offset += written
+            }
         }
     }
 
     private func makeSnapshot() throws {
         let manager = FileManager.default
-        try? manager.createDirectory(atPath: PathTool.join(snapshotDir, "DB"), withIntermediateDirectories: true)
-        try? manager.createDirectory(atPath: PathTool.join(snapshotDir, "session"), withIntermediateDirectories: true)
 
         func copy(_ source: String, to relative: String) throws {
             let target = PathTool.join(snapshotDir, relative)
