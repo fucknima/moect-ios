@@ -70,7 +70,21 @@ final class WeChatAccountStore {
 
     func prepare() throws {
         guard account.isPlainDatabase else { throw WeChatStoreError.encryptedDatabase }
-        try makeSnapshot()
+        // The sandbox extension can be dropped by broker pool churn or a
+        // transient consume failure; make sure Documents is readable now.
+        try? SandboxBroker.shared.ensureAccess(account.containerPath, probe: account.documentsPath, retries: 4)
+        do {
+            try makeSnapshot()
+        } catch {
+            // One more try after re-consuming, in case the extension went
+            // away between the check above and the copy.
+            do {
+                try SandboxBroker.shared.ensureAccess(account.containerPath, probe: account.documentsPath, retries: 4)
+            } catch {
+                throw error
+            }
+            try makeSnapshot()
+        }
         guard PathTool.exists(messagePath) else { throw WeChatStoreError.missingDatabase }
         // Snapshots are our own copies, so open them read-write: SQLite can
         // then recover or checkpoint the copied WAL/SHM pair.

@@ -58,6 +58,17 @@ enum WeChatLocator {
                                            detail: "未返回容器路径，尝试容器扫描"))
         }
 
+        // 1b. Installed-apps list (LaunchServices / MobileInstallation).
+        if container == nil {
+            if let path = findWeChatViaInstalledApps() {
+                container = path
+                result.steps.append(LocateStep(title: "应用列表定位", ok: true, detail: PathTool.short(path)))
+                Log.info("wechat container via installed apps: \(path)")
+            } else {
+                result.steps.append(LocateStep(title: "应用列表定位", ok: false, detail: "应用列表未给出微信容器路径"))
+            }
+        }
+
         // 2. Direct listing. blobswap can block on XPC timeouts when its
         // service is unavailable, so only try it after the fast lookup failed.
         if container == nil {
@@ -89,17 +100,18 @@ enum WeChatLocator {
             return result
         }
 
-        // 4. Consume a sandbox extension for the container root.
+        // 4. Consume a sandbox extension for the container root. Retry a
+        // transient consume failure instead of giving up on the first error.
+        let documentsPath = PathTool.join(containerPath, "Documents")
         do {
-            try SandboxBroker.shared.access(containerPath)
+            try SandboxBroker.shared.ensureAccess(containerPath, probe: documentsPath, retries: 4)
+            SandboxBroker.shared.protect(containerPath)
             result.steps.append(LocateStep(title: "worse_query 扩展", ok: true, detail: "已取得容器访问权"))
         } catch {
             result.error = "取得微信容器访问权失败：\(error.localizedDescription)"
             result.steps.append(LocateStep(title: "worse_query 扩展", ok: false, detail: error.localizedDescription))
             return result
         }
-
-        let documentsPath = PathTool.join(containerPath, "Documents")
         guard PathTool.existsDirectory(documentsPath) else {
             result.error = "微信容器内没有 Documents 目录。"
             return result
@@ -126,11 +138,30 @@ enum WeChatLocator {
             result.steps.append(LocateStep(title: "微信 App Group", ok: false, detail: "未定位，头像使用占位图"))
         }
 
-        // Probing other App Group containers cycles through the broker's
-        // handle pool. Put the WeChat container back at the front so media
-        // and avatar reads keep working after this call returns.
-        _ = try? SandboxBroker.shared.access(containerPath, quiet: true)
+        // The container is pinned now, but a transient consume failure while
+        // probing can still leave the process without its extension. Check
+        // the real Documents path and re-consume when needed.
+        do {
+            try SandboxBroker.shared.ensureAccess(containerPath, probe: documentsPath, retries: 4)
+        } catch {
+            Log.error("container access check failed: \(error.localizedDescription)")
+        }
+        Log.info("locate done: readable=\(SandboxBroker.shared.isReadable(documentsPath)) handles=\(SandboxBroker.shared.count)")
         return result
+    }
+
+    /// Ask LaunchServices / MobileInstallation for installed apps and pick
+    /// WeChat's data container when a dataPath is present.
+    static func findWeChatViaInstalledApps() -> String? {
+        guard let raw = WFInstalledApps() else { return nil }
+        for case let app as [String: Any] in raw {
+            guard let identifier = app["identifier"] as? String, identifier == wechatBundleID else { continue }
+            let path = (app["dataPath"] as? String) ?? ""
+            if path.isEmpty { continue }
+            let canonical = PathTool.canonical(path)
+            if pathExists(canonical) { return canonical }
+        }
+        return nil
     }
 
     // MARK: - Container lookup helpers
@@ -175,17 +206,25 @@ enum WeChatLocator {
     }
 
     static func containerIdentifier(at path: String) -> String? {
-        if let xattr = xattrString(path: path, name: "com.apple.containermanager.identifier") {
+        if let xattr = xattrString(path: path, name: "com.apple.containermanager.identifier"), !xattr.isEmpty {
             return xattr
         }
-        // Reading the metadata plist needs the container to be open.
-        _ = try? SandboxBroker.shared.access(path, quiet: true)
         let plistPath = PathTool.join(path, ".com.apple.mobile_container_manager.metadata.plist")
-        if let dict = NSDictionary(contentsOfFile: plistPath) as? [String: Any] {
-            if let identifier = dict["MCMMetadataIdentifier"] as? String { return identifier }
-        }
-        // Older metadata layout: xattr only.
-        return xattrString(path: path, name: "com.apple.containermanager.identifier")
+        // A blobswap root (or an inherited extension) can read the metadata
+        // plist directly; only pay for a container query when it cannot.
+        if let identifier = metadataIdentifier(at: plistPath) { return identifier }
+        _ = try? SandboxBroker.shared.access(path, quiet: true)
+        if let identifier = metadataIdentifier(at: plistPath) { return identifier }
+        // Probing hundreds of containers in a row occasionally hits a
+        // transient refusal; give this one a second chance.
+        Thread.sleep(forTimeInterval: 0.08)
+        _ = try? SandboxBroker.shared.access(path, quiet: true)
+        return metadataIdentifier(at: plistPath)
+    }
+
+    private static func metadataIdentifier(at plistPath: String) -> String? {
+        guard let dict = NSDictionary(contentsOfFile: plistPath) as? [String: Any] else { return nil }
+        return dict["MCMMetadataIdentifier"] as? String
     }
 
     private static func xattrString(path: String, name: String) -> String? {
@@ -303,6 +342,7 @@ enum WeChatLocator {
         // No inode-scan fallback here: the share tree is only for avatars and
         // a second full walk would double connect time. Missing avatars fall
         // back to name initials in the UI.
+        Log.info("app group containers: \(containers.count)")
         for path in containers {
             let canonical = PathTool.canonical(path)
             guard pathExists(canonical) else { continue }
@@ -312,6 +352,8 @@ enum WeChatLocator {
             } catch {
                 continue
             }
+            SandboxBroker.shared.protect(canonical)
+            Log.info("wechat app group: \(canonical)")
             let share = PathTool.join(canonical, "share")
             if PathTool.existsDirectory(share) { return share }
             return canonical
