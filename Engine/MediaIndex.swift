@@ -115,6 +115,17 @@ final class AvatarResolver {
         let hash = contactHash.lowercased()
         guard hash.count == 32 else { return nil }
 
+        let key = containerPath + "|" + accountHash + "|" + (shareRoot ?? "")
+        // 0. Once the index exists, use it directly.
+        lock.lock()
+        if let map = indexes[key] {
+            lock.unlock()
+            if let hit = map[hash] { return hit }
+            logMiss(hash: hash, shareRoot: shareRoot, containerPath: containerPath, accountHash: accountHash)
+            return nil
+        }
+        lock.unlock()
+
         // 1. Direct candidates (fast path, matches the old App Group layout).
         var dirs: [String] = []
         if let shareRoot {
@@ -144,7 +155,6 @@ final class AvatarResolver {
         }
 
         // 2. Index scan (once per account/container).
-        let key = containerPath + "|" + accountHash + "|" + (shareRoot ?? "")
         lock.lock()
         if let map = indexes[key] {
             lock.unlock()

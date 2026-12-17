@@ -830,14 +830,38 @@ NSString *WCHWeChatBundlePath(void) {
     return nil;
 }
 
+/// Find a path's inode: plain stat first, then an fsgetpath scan of the data
+/// volume (same trick WCHLibraryInode uses for Library, useful when sandbox
+/// metadata lookups on another container are refused).
+static int64_t WCHFindInode(NSString *path) {
+    struct stat info;
+    if (stat(path.fileSystemRepresentation, &info) == 0 && info.st_ino > 0) {
+        return (int64_t)info.st_ino;
+    }
+    struct statfs volume;
+    if (statfs("/private/var", &volume) != 0 &&
+        statfs("/private/var/mobile", &volume) != 0) {
+        return 0;
+    }
+    char buffer[PATH_MAX];
+    const char *want = path.fileSystemRepresentation;
+    for (int64_t inode = 1; inode <= 150000; inode++) {
+        long length = fsgetpath(buffer, sizeof(buffer), &volume.f_fsid, (uint64_t)inode);
+        if (length <= 0 || length >= (long)sizeof(buffer)) continue;
+        buffer[length] = 0;
+        if (strcmp(buffer, want) == 0) return inode;
+    }
+    return 0;
+}
+
 /// Grant whatever is at `path` by its inode through LocalStorage `fid=` route.
 int64_t WCHotd0gGrantByInode(NSString *path, NSString **method) {
     if (!path.length) return -14;
-    struct stat info;
-    if (stat(path.fileSystemRepresentation, &info) != 0) {
-        if (method) *method = [NSString stringWithFormat:@"stat failed (errno=%d)", errno];
+    int64_t inode = WCHFindInode(path);
+    if (inode <= 0) {
+        if (method) *method = @"inode not found (stat + scan)";
         return -14;
     }
-    return WCHotd0gGrantFID((int64_t)info.st_ino, method);
+    return WCHotd0gGrantFID(inode, method);
 }
 

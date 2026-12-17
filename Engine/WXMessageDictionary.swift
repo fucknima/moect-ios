@@ -297,6 +297,18 @@ final class WXMessageDictionary {
                 }
                 WCHotd0gClearBackoff()
             }
+            if entries.isEmpty {
+                var method: NSString?
+                let handle = WCHotd0gGrantByInode(root, &method)
+                if handle >= 0 {
+                    inodeHandles.append(handle)
+                    entries = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
+                    Log.info("msgdict: bundle root inode grant ok entries=\(entries.count)")
+                } else {
+                    let detail = method.map { String(describing: $0) } ?? "no detail"
+                    Log.info("msgdict: bundle root inode grant failed: \(detail)")
+                }
+            }
             Log.info("msgdict: bundle root \(root) entries=\(entries.count)")
             if entries.isEmpty {
                 problems.append("\(root) 不可列举")
@@ -316,8 +328,16 @@ final class WXMessageDictionary {
                     do {
                         _ = try broker.ensureAccess(appPath, probe: PathTool.join(appPath, "Info.plist"), retries: 2)
                     } catch {
-                        problems.append("授权 \(appName) 失败：\(error.localizedDescription)")
-                        continue
+                        var inodeMethod: NSString?
+                        let handle = WCHotd0gGrantByInode(appPath, &inodeMethod)
+                        if handle >= 0 {
+                            inodeHandles.append(handle)
+                            Log.info("msgdict: app inode grant ok \(appName) handle=\(handle)")
+                        } else {
+                            let detail = inodeMethod.map { String(describing: $0) } ?? error.localizedDescription
+                            problems.append("授权 \(appName) 失败：\(detail)")
+                            continue
+                        }
                     }
                     if let plistData = try? Data(contentsOf: URL(fileURLWithPath: PathTool.join(appPath, "Info.plist"))),
                        let object = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil),

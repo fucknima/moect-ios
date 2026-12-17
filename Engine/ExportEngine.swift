@@ -84,6 +84,11 @@ enum ExportEngine {
         if options.packageZip {
             progress(0.93, "打包 ZIP…")
             let zipURL = try zipFolder(folderURL)
+            let zipBytes = PathTool.fileSize(zipURL.path)
+            guard zipBytes > 22 else {
+                throw NSError(domain: "Moect", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "导出结果为空：压缩包没有内容"])
+            }
             try? manager.removeItem(at: folderURL)
             shareURL = zipURL
             isZip = true
