@@ -58,8 +58,10 @@ enum WeChatLocator {
                                            detail: "未返回容器路径，尝试容器扫描"))
         }
 
-        // 2. Direct listing (blobswap root or a lucky container-query grant).
+        // 2. Direct listing. blobswap can block on XPC timeouts when its
+        // service is unavailable, so only try it after the fast lookup failed.
         if container == nil {
+            BlobswapSupport.bootstrapIfNeeded()
             if let found = findWeChatByListing(progress: progress) {
                 container = found
                 result.steps.append(LocateStep(title: "容器目录扫描", ok: true, detail: PathTool.short(found)))
@@ -123,6 +125,11 @@ enum WeChatLocator {
         } else {
             result.steps.append(LocateStep(title: "微信 App Group", ok: false, detail: "未定位，头像使用占位图"))
         }
+
+        // Probing other App Group containers cycles through the broker's
+        // handle pool. Put the WeChat container back at the front so media
+        // and avatar reads keep working after this call returns.
+        _ = try? SandboxBroker.shared.access(containerPath, quiet: true)
         return result
     }
 

@@ -54,7 +54,6 @@ final class AppModel: ObservableObject {
 
         locateTask?.cancel()
         locateTask = Task.detached(priority: .userInitiated) { [weak self] in
-            BlobswapSupport.bootstrapIfNeeded()
             let result = WeChatLocator.locate { message in
                 Task { @MainActor [weak self] in
                     self?.progressMessage = message

@@ -94,7 +94,7 @@ Engine/     定位、沙盒、SQLite、protobuf/plist/XML 解析、消息解码�
 Bridge/     worse_query / pathleak / blobswap / App Group / 安装应用查询（C / ObjC）
 Resources/  AppIcon 与 AccentColor
 scripts/    build.sh
-docs/       说明与发布记录
+docs/       说明与发布记录（docs/WECHAT-IOS.md：iOS 微信数据结构与解析依据）
 ```
 
 ## 许可证
