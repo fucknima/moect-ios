@@ -462,8 +462,9 @@ enum HTMLExporter {
             return "<div class=\"bubble placeholder\">[视频]</div>"
 
         case .emoji:
-            if options.includeStickers, let source = message.thumbPath,
-               let relative = collector.copyMedia(source: source, messageId: message.id, suffix: "_sticker.jpg") {
+            if options.includeStickers,
+               let data = LocalImageLoader.exportableData(candidates: [message.thumbPath, message.imagePath]),
+               let relative = collector.copyData(data, messageId: message.id, suffix: "_sticker.jpg") {
                 return "<img class=\"sticker\" src=\"../\(escapeAttr(relative))\" alt=\"表情\" loading=\"lazy\">"
             }
             return "<div class=\"bubble placeholder\">[动画表情]</div>"

@@ -139,7 +139,7 @@ struct ChatView: View {
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
-        DispatchQueue.main.async {
+        let jump = {
             if animated {
                 withAnimation(.easeOut(duration: 0.2)) {
                     proxy.scrollTo("bottom-anchor", anchor: .bottom)
@@ -148,6 +148,10 @@ struct ChatView: View {
                 proxy.scrollTo("bottom-anchor", anchor: .bottom)
             }
         }
+        // First pass right after layout, one short retry in case the lazy
+        // stack had not measured its last row yet.
+        DispatchQueue.main.async(execute: jump)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: jump)
     }
 
     private var searchList: some View {
