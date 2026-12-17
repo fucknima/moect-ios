@@ -44,6 +44,7 @@ final class WeChatAccountStore {
     private var hashIndex: [String: String] = [:]            // md5(usrName) -> usrName
     private(set) var chatTables: Set<String> = []            // hashes with Chat_ tables
     private var messageSelectCache: [String: MessageColumnSet] = [:]
+    private var shardCache: [String: [SQLiteDB]] = [:]
 
     init(account: WeChatAccount, shareRoot: String?) {
         self.account = account
@@ -65,6 +66,7 @@ final class WeChatAccountStore {
         for db in messageDBs { db.close() }
         messageDBs = []
         shardNames = []
+        shardCache = [:]
         contactDB?.close()
         sessionDB?.close()
         contactDB = nil
@@ -650,7 +652,10 @@ final class WeChatAccountStore {
 
     private func shards(for hash: String) -> [SQLiteDB] {
         let table = "Chat_\(hash)"
-        return messageDBs.filter { $0.hasTable(table) }
+        if let cached = shardCache[table] { return cached }
+        let result = messageDBs.filter { $0.hasTable(table) }
+        shardCache[table] = result
+        return result
     }
 
     /// Compare two message rows (CreateTime, then MesLocalID).
