@@ -14,7 +14,7 @@
 | 系统 | App 最低 iOS 18.0；hotd0g 上游支持 iOS 15.0 – 27.3 RC（以设备实测为准） |
 | 必需能力 | 设备能正常使用 iCloud Drive（hotd0g 靠它的 File Provider 书签做引导）；**不需要 App Group** |
 | 签名 | 任意签名：免费 Apple ID / SideStore / AltStore / 开发者证书均可；TrollStore 伪签越沙盒装包直接可读（`direct`） |
-| 微信数据 | iOS 微信 `Documents/<hash>/DB/MM.sqlite`（明文 SQLite） |
+| 微信数据 | iOS 微信 `Documents/<hash>/DB/MM.sqlite` 与 `message_N.sqlite` 分片（明文 SQLite） |
 
 ## 功能
 
@@ -69,7 +69,7 @@ hotd0g grant /private/var/mobile/Containers        → 容器树可列举
     → List Data/Application                        → 291 个容器
     → 按 metadata 标识或微信特征目录筛出候选        → 微信容器（含多开）
     → hotd0g grant <微信容器>                       → Documents 可读
-    → Documents/<hash>/DB/MM.sqlite                → 快照到 Cache/Snapshots/<id>-<uuid>/
+    → Documents/<hash>/DB/MM.sqlite + message_N.sqlite → 快照到可写目录/Snapshots/<id>-<uuid>/
     → session.db SessionAbstract + Chat_<md5>      → 会话
     → Friend 表 protobuf blob                      → 联系人 / 群成员 / 备注
     → Chat_<md5> (MesLocalID, CreateTime, Type, Des, Message)
@@ -93,6 +93,7 @@ hotd0g 的原理：构造一个 File Provider identifier（`fp:/<carrier blob>/<
 - 微信头像来自 `group.com.tencent.xin` 的 `share/<hash>/session/headImg`；App Group 容器定位失败时用姓名首字占位。
 - 导出在应用前台进行（任务页保持打开最稳妥）；被系统中断的任务会标记失败，可重新导出。
 - 微信版本更新可能改变表结构；解析器对缺失列做了回退，但新结构可能需要适配。
+- 新版 iOS 微信把 `Chat_<md5>` 表分片到 `DB/message_1.sqlite`、`message_2.sqlite`…（`MM.sqlite` 里可能一张也没有）。应用会快照 `DB` 下的 `MM.sqlite` 与全部 `message_<数字>.sqlite`（含 `-wal`/`-shm`），同一会话跨分片按 (CreateTime, MesLocalID) 合并后查看、搜索、导出。
 
 ## 目录
 

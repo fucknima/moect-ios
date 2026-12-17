@@ -13,7 +13,8 @@ Documents/
   MMappedKV/mmsetting.archive.<wxid>   MMKV 设置（未使用）
   <账号 md5>/                          每个登录过的微信号一个目录
     mmsetting.archive                  NSKeyedArchiver 二进制 plist：UsrName / NickName / AliasName / headimgurl
-    DB/MM.sqlite                       聊天主库（明文 SQLite）
+    DB/MM.sqlite                       聊天主库（明文 SQLite；旧版本全部 Chat_ 表都在这里）
+    DB/message_1.sqlite ...            聊天分片（新版微信把 Chat_ 表拆到这些文件里）
     DB/WCDB_Contact.sqlite             联系人库（Friend / OpenIMContact）
     session/session.db                 SessionAbstract：ConStrRes1, CreateTime, unreadcount, UsrName
     session/data/<xx>/<rest>           会话摘要 protobuf（见下）
@@ -80,7 +81,7 @@ SELECT ConStrRes1, CreateTime, unreadcount, UsrName FROM SessionAbstract;
 
 ## 消息
 
-`DB/MM.sqlite` 中每个会话一张表 `Chat_<md5(usrName)>`：
+每个会话一张表 `Chat_<md5(usrName)>`，可能出现在 `DB/MM.sqlite`，也可能在 `DB/message_N.sqlite`（新版微信按文件分片，同一会话的旧消息与新消息可能分属不同分片）。应用快照整个 `DB` 下的这两类 `.sqlite`，并把同名表的行按 `(CreateTime, MesLocalID)` 合并：
 
 ```sql
 SELECT MesLocalID, MesSvrID, CreateTime, Type, Des, Message FROM Chat_<hash>

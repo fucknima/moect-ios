@@ -35,7 +35,8 @@ final class WeChatAccountStore {
     private var snapshotDir: String
     private var messagePath: String
     private let snapshotUnique: String
-    private var messageDB: SQLiteDB?
+    private var messageDBs: [SQLiteDB] = []
+    private var shardNames: [String] = []
     private var contactDB: SQLiteDB?
     private var sessionDB: SQLiteDB?
 
@@ -61,10 +62,11 @@ final class WeChatAccountStore {
     }
 
     func closeDatabases() {
-        messageDB?.close()
+        for db in messageDBs { db.close() }
+        messageDBs = []
+        shardNames = []
         contactDB?.close()
         sessionDB?.close()
-        messageDB = nil
         contactDB = nil
         sessionDB = nil
         try? FileManager.default.removeItem(atPath: snapshotDir)
@@ -93,8 +95,20 @@ final class WeChatAccountStore {
         }
         guard PathTool.exists(messagePath) else { throw WeChatStoreError.missingDatabase }
         // Snapshots are our own copies, so open them read-write: SQLite can
-        // then recover or checkpoint the copied WAL/SHM pair.
-        messageDB = try SQLiteDB(path: messagePath, readonly: false)
+        // then recover or checkpoint the copied WAL/SHM pair. Newer WeChat
+        // splits Chat_ tables across MM.sqlite and message_N.sqlite, so open
+        // every shard that was snapshotted.
+        messageDBs = []
+        for name in shardNames {
+            let path = PathTool.join(snapshotDir, "DB/\(name)")
+            guard PathTool.exists(path) else { continue }
+            do {
+                messageDBs.append(try SQLiteDB(path: path, readonly: false))
+            } catch {
+                Log.error("shard open failed \(name): \(error.localizedDescription)")
+            }
+        }
+        guard !messageDBs.isEmpty else { throw WeChatStoreError.missingDatabase }
         let contactSnap = PathTool.join(snapshotDir, "DB/WCDB_Contact.sqlite")
         if PathTool.exists(contactSnap) {
             contactDB = try? SQLiteDB(path: contactSnap, readonly: false)
@@ -202,6 +216,24 @@ final class WeChatAccountStore {
         }
     }
 
+    /// MM.sqlite plus message_<digits>.sqlite in the account's DB folder.
+    private func shardFiles(in directory: String) -> [String] {
+        var names: [String] = []
+        if let entries = try? FileManager.default.contentsOfDirectory(atPath: directory) {
+            for entry in entries {
+                if entry == "MM.sqlite" {
+                    names.append(entry)
+                } else if entry.hasPrefix("message_"), entry.hasSuffix(".sqlite") {
+                    let digits = entry.dropFirst("message_".count).dropLast(".sqlite".count)
+                    if !digits.isEmpty, digits.allSatisfy({ $0.isNumber }) {
+                        names.append(entry)
+                    }
+                }
+            }
+        }
+        return names.sorted()
+    }
+
     private func makeSnapshot() throws {
         let manager = FileManager.default
 
@@ -216,12 +248,19 @@ final class WeChatAccountStore {
             }
         }
 
-        let dbFiles: [(String, String)] = [
-            (account.dbPath, "DB/MM.sqlite"),
-            (account.dbPath + "-wal", "DB/MM.sqlite-wal"),
-            (account.dbPath + "-shm", "DB/MM.sqlite-shm"),
-        ]
-        for (source, rel) in dbFiles { try copy(source, to: rel) }
+        // Message shards: MM.sqlite plus message_N.sqlite (newer WeChat splits
+        // Chat_ tables across files). Copy every shard with its WAL/SHM pair.
+        let dbDir = PathTool.parent(of: account.dbPath)
+        var names = shardFiles(in: dbDir)
+        if !names.contains("MM.sqlite") { names.insert("MM.sqlite", at: 0) }
+        shardNames = names
+        Log.info("message shards: \(names.joined(separator: ", "))")
+        for name in names {
+            let source = PathTool.join(dbDir, name)
+            try copy(source, to: "DB/\(name)")
+            try copy(source + "-wal", to: "DB/\(name)-wal")
+            try copy(source + "-shm", to: "DB/\(name)-shm")
+        }
 
         if let contactPath = account.contactDBPath {
             try copy(contactPath, to: "DB/WCDB_Contact.sqlite")
@@ -238,7 +277,9 @@ final class WeChatAccountStore {
 
     private func loadContacts() {
         var loaded: [String: Contact] = [:]
-        let databases = [contactDB, messageDB].compactMap { $0 }
+        var databases: [SQLiteDB] = []
+        if let contactDB { databases.append(contactDB) }
+        if let first = messageDBs.first { databases.append(first) }
         for db in databases {
             for table in ["Friend", "OpenIMContact"] where db.hasTable(table) {
                 let columns = db.columnNames(of: table)
@@ -304,12 +345,21 @@ final class WeChatAccountStore {
 
     private func loadChatTables() -> Set<String> {
         var hashes = Set<String>()
-        guard let db = messageDB else { return hashes }
-        for table in db.tableNames() where table.hasPrefix("Chat_") {
-            let suffix = String(table.dropFirst(5))
-            if suffix.count == 32 {
-                hashes.insert(suffix)
+        var totalTables = 0
+        for db in messageDBs {
+            let tables = db.tableNames()
+            totalTables += tables.count
+            for table in tables where table.hasPrefix("Chat_") {
+                let suffix = String(table.dropFirst(5))
+                if suffix.count == 32 {
+                    hashes.insert(suffix)
+                }
             }
+        }
+        Log.info("loadChatTables: dbs=\(messageDBs.count) tables=\(totalTables) chat=\(hashes.count)")
+        if hashes.isEmpty, let first = messageDBs.first {
+            let sample = first.tableNames().prefix(24).joined(separator: ", ")
+            Log.info("no Chat_ tables; sample: \(sample)")
         }
         return hashes
     }
@@ -397,15 +447,20 @@ final class WeChatAccountStore {
         if hash.isEmpty { hash = md5Hex(usrName) }
 
         guard chatTables.contains(hash) else { return nil }
-        guard let db = messageDB else { return nil }
         let table = "Chat_\(hash)"
-        let count = Int(db.scalarInt("SELECT COUNT(*) FROM \"\(table)\""))
-        if count == 0 { return nil }
-
+        let dbs = shards(for: hash)
+        guard !dbs.isEmpty else { return nil }
+        var count = 0
         var lastRow: [SQLValue]?
-        if let rows = try? db.query("SELECT CreateTime, Des, Message, Type, MesLocalID FROM \"\(table)\" ORDER BY CreateTime DESC, MesLocalID DESC LIMIT 1"), let first = rows.first {
-            lastRow = first
+        for db in dbs {
+            count += Int(db.scalarInt("SELECT COUNT(*) FROM \"\(table)\""))
+            if let first = (try? db.query("SELECT CreateTime, Des, Message, Type, MesLocalID FROM \"\(table)\" ORDER BY CreateTime DESC, MesLocalID DESC LIMIT 1"))?.first {
+                if WeChatAccountStore.isNewer(first, than: lastRow) {
+                    lastRow = first
+                }
+            }
         }
+        if count == 0 { return nil }
 
         let contact = contacts[usrName]
         let isGroup = usrName.hasSuffix("@chatroom") || usrName.hasSuffix("@im.chatroom")
@@ -593,15 +648,64 @@ final class WeChatAccountStore {
         return result
     }
 
+    private func shards(for hash: String) -> [SQLiteDB] {
+        let table = "Chat_\(hash)"
+        return messageDBs.filter { $0.hasTable(table) }
+    }
+
+    /// Compare two message rows (CreateTime, then MesLocalID).
+    static func isNewer(_ a: [SQLValue], than b: [SQLValue]?) -> Bool {
+        guard let b else { return true }
+        let ta = a.count > 2 ? (a[2].intValue ?? 0) : 0
+        let tb = b.count > 2 ? (b[2].intValue ?? 0) : 0
+        if ta != tb { return ta > tb }
+        let ia = a.first?.intValue ?? 0
+        let ib = b.first?.intValue ?? 0
+        return ia > ib
+    }
+
+    private static func sortRowsAscending(_ rows: [[SQLValue]]) -> [[SQLValue]] {
+        rows.sorted { a, b in
+            let ta = a.count > 2 ? (a[2].intValue ?? 0) : 0
+            let tb = b.count > 2 ? (b[2].intValue ?? 0) : 0
+            if ta != tb { return ta < tb }
+            let ia = a.first?.intValue ?? 0
+            let ib = b.first?.intValue ?? 0
+            return ia < ib
+        }
+    }
+
+    private static func sortRowsDescending(_ rows: [[SQLValue]]) -> [[SQLValue]] {
+        rows.sorted { a, b in
+            let ta = a.count > 2 ? (a[2].intValue ?? 0) : 0
+            let tb = b.count > 2 ? (b[2].intValue ?? 0) : 0
+            if ta != tb { return ta > tb }
+            let ia = a.first?.intValue ?? 0
+            let ib = b.first?.intValue ?? 0
+            return ia > ib
+        }
+    }
+
+    /// Newest `limit` messages starting at `offset` (counted from the newest),
+    /// merged across every shard that has the chat table. Returned oldest-first.
     func messages(for session: ChatSession, limit: Int = 300, offset: Int = 0) -> [ChatMessage] {
-        guard let db = messageDB, chatTables.contains(session.hash) else { return [] }
+        guard chatTables.contains(session.hash) else { return [] }
         let table = "Chat_\(session.hash)"
-        let columns = messageColumns(for: table, db: db)
-        let sql = "SELECT \(columns.select) FROM \"\(table)\" ORDER BY \(columns.time) DESC, \(columns.id) DESC LIMIT ? OFFSET ?"
-        let rows = (try? db.query(sql, [.integer(Int64(limit)), .integer(Int64(offset))])) ?? []
+        let dbs = shards(for: session.hash)
+        guard !dbs.isEmpty else { return [] }
+        let want = offset + limit
+        var merged: [[SQLValue]] = []
+        for db in dbs {
+            let columns = messageColumns(for: table, db: db)
+            let sql = "SELECT \(columns.select) FROM \"\(table)\" ORDER BY \(columns.time) DESC, \(columns.id) DESC LIMIT ?"
+            let rows = (try? db.query(sql, [.integer(Int64(want))])) ?? []
+            merged.append(contentsOf: rows)
+        }
+        let sorted = WeChatAccountStore.sortRowsDescending(merged)
+        let slice = sorted.dropFirst(offset).prefix(limit)
         var out: [ChatMessage] = []
-        out.reserveCapacity(rows.count)
-        for row in rows {
+        out.reserveCapacity(slice.count)
+        for row in slice {
             if let message = makeMessage(row: row, session: session) {
                 out.append(message)
             }
@@ -610,29 +714,44 @@ final class WeChatAccountStore {
     }
 
     func messageCount(for session: ChatSession) -> Int {
-        guard let db = messageDB, chatTables.contains(session.hash) else { return 0 }
-        return Int(db.scalarInt("SELECT COUNT(*) FROM \"Chat_\(session.hash)\""))
+        guard chatTables.contains(session.hash) else { return 0 }
+        let table = "Chat_\(session.hash)"
+        return shards(for: session.hash).reduce(0) { $0 + Int($1.scalarInt("SELECT COUNT(*) FROM \"\(table)\"")) }
     }
 
     func searchMessages(in session: ChatSession, keyword: String, limit: Int = 300) -> [ChatMessage] {
-        guard let db = messageDB, chatTables.contains(session.hash), !keyword.isEmpty else { return [] }
+        guard chatTables.contains(session.hash), !keyword.isEmpty else { return [] }
         let pattern = "%\(keyword)%"
         let table = "Chat_\(session.hash)"
-        let columns = messageColumns(for: table, db: db)
-        let sql = "SELECT \(columns.select) FROM \"\(table)\" WHERE \(columns.message) LIKE ? ORDER BY \(columns.time) ASC, \(columns.id) ASC LIMIT ?"
-        let rows = (try? db.query(sql, [.text(pattern), .integer(Int64(limit))])) ?? []
-        return rows.compactMap { makeMessage(row: $0, session: session) }
+        let dbs = shards(for: session.hash)
+        guard !dbs.isEmpty else { return [] }
+        var merged: [[SQLValue]] = []
+        for db in dbs {
+            let columns = messageColumns(for: table, db: db)
+            let sql = "SELECT \(columns.select) FROM \"\(table)\" WHERE \(columns.message) LIKE ? ORDER BY \(columns.time) ASC, \(columns.id) ASC LIMIT ?"
+            let rows = (try? db.query(sql, [.text(pattern), .integer(Int64(limit))])) ?? []
+            merged.append(contentsOf: rows)
+        }
+        let sorted = WeChatAccountStore.sortRowsAscending(merged).prefix(limit)
+        return sorted.compactMap { makeMessage(row: $0, session: session) }
     }
 
     func messages(for session: ChatSession, options: ExportOptions) -> [ChatMessage] {
-        guard let db = messageDB, chatTables.contains(session.hash) else { return [] }
+        guard chatTables.contains(session.hash) else { return [] }
         let table = "Chat_\(session.hash)"
-        let columns = messageColumns(for: table, db: db)
-        let sql = "SELECT \(columns.select) FROM \"\(table)\" ORDER BY \(columns.time) ASC, \(columns.id) ASC"
-        let rows = (try? db.query(sql)) ?? []
+        let dbs = shards(for: session.hash)
+        guard !dbs.isEmpty else { return [] }
+        var merged: [[SQLValue]] = []
+        for db in dbs {
+            let columns = messageColumns(for: table, db: db)
+            let sql = "SELECT \(columns.select) FROM \"\(table)\" ORDER BY \(columns.time) ASC, \(columns.id) ASC"
+            let rows = (try? db.query(sql)) ?? []
+            merged.append(contentsOf: rows)
+        }
+        let sorted = WeChatAccountStore.sortRowsAscending(merged)
         var out: [ChatMessage] = []
-        out.reserveCapacity(rows.count)
-        for row in rows {
+        out.reserveCapacity(sorted.count)
+        for row in sorted {
             if let message = makeMessage(row: row, session: session) {
                 if options.includes(message.time) {
                     out.append(message)
