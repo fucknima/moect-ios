@@ -67,7 +67,7 @@ struct SignatureInfo {
 
         if let security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOW | RTLD_LOCAL) {
             defer { dlclose(security) }
-            typealias TaskCreateFn = @convention(c) (UnsafeRawPointer?) -> CFTypeRef?
+            typealias TaskCreateFn = @convention(c) (UnsafeRawPointer?) -> Unmanaged<CFTypeRef>?
             typealias TaskCopyEntFn = @convention(c) (CFTypeRef?, CFString, UnsafeMutableRawPointer?) -> Unmanaged<AnyObject>?
             typealias TaskCopySignFn = @convention(c) (CFTypeRef?, UnsafeMutableRawPointer?) -> Unmanaged<CFString>?
 
@@ -75,8 +75,8 @@ struct SignatureInfo {
                let copyEntSym = dlsym(security, "SecTaskCopyValueForEntitlement") {
                 let create = unsafeBitCast(createSym, to: TaskCreateFn.self)
                 let copyEnt = unsafeBitCast(copyEntSym, to: TaskCopyEntFn.self)
-                if let task = create(nil) {
-                    defer { CFRelease(task) }
+                if let taskRef = create(nil) {
+                    let task = taskRef.takeRetainedValue()
                     if let value = copyEnt(task, "application-identifier" as CFString, nil)?.takeRetainedValue() {
                         appID = value as? String
                     }
