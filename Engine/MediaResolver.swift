@@ -141,7 +141,10 @@ struct MediaResolver {
     }
 
     func stickerFile(md5: String?) -> String? {
-        guard let md5, md5.count == 32 else { return nil }
+        guard let md5, md5.count == 32 else {
+            StickerResolver.shared.noteMissingMD5()
+            return nil
+        }
         return StickerResolver.shared.sticker(md5: md5, containerPath: containerPath)
     }
 

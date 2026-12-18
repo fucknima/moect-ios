@@ -26,15 +26,44 @@ enum WXGFDecoder {
     static func decode(_ data: Data) -> UIImage? {
         let parts = partitions(data)
         guard !parts.isEmpty else { return nil }
+        // Collect parameter sets from every partition: animated stickers often
+        // put VPS/SPS/PPS only in the first partition while later partitions
+        // hold follow-up frames or the alpha mask.
+        var globalVPS: Data?
+        var globalSPS: Data?
+        var globalPPS: Data?
+        for part in parts {
+            for unit in annexBNALUnits(part) where unit.count >= 2 {
+                let type = (unit[unit.startIndex] >> 1) & 0x3F
+                switch type {
+                case 32: if globalVPS == nil { globalVPS = unit }
+                case 33: if globalSPS == nil { globalSPS = unit }
+                case 34: if globalPPS == nil { globalPPS = unit }
+                default: break
+                }
+            }
+            if globalVPS != nil && globalSPS != nil && globalPPS != nil { break }
+        }
+        let global: (Data, Data, Data)? = {
+            guard let v = globalVPS, let s = globalSPS, let p = globalPPS else { return nil }
+            return (v, s, p)
+        }()
+
         // Stills: one dominant partition. Alpha images: [mask, picture]; the
         // picture is the larger one. Animated stickers: first frame from the
         // largest partition is still a sensible thumbnail.
-        if let best = parts.max(by: { $0.count < $1.count }), let image = decodeHEVC(best) {
-            return image
+        let ordered = parts.sorted { $0.count > $1.count }
+        for part in ordered.prefix(6) {
+            if let image = decodeHEVC(part, global: global) { return image }
         }
         if parts.count > 1 {
             let joined = parts.reduce(into: Data()) { $0.append($1) }
-            return decodeHEVC(joined)
+            if let image = decodeHEVC(joined, global: global) { return image }
+            // Some containers alternate mask/picture; try even and odd parts.
+            let even = parts.enumerated().filter { $0.offset % 2 == 0 }.map { $0.element }.reduce(into: Data()) { $0.append($1) }
+            let odd = parts.enumerated().filter { $0.offset % 2 == 1 }.map { $0.element }.reduce(into: Data()) { $0.append($1) }
+            if !even.isEmpty, let image = decodeHEVC(even, global: global) { return image }
+            if !odd.isEmpty, let image = decodeHEVC(odd, global: global) { return image }
         }
         return nil
     }
@@ -99,7 +128,7 @@ enum WXGFDecoder {
         return units
     }
 
-    private static func decodeHEVC(_ stream: Data) -> UIImage? {
+    private static func decodeHEVC(_ stream: Data, global: (Data, Data, Data)? = nil) -> UIImage? {
         let units = annexBNALUnits(stream)
         guard !units.isEmpty else { return nil }
 
@@ -119,6 +148,9 @@ enum WXGFDecoder {
             Swift.withUnsafeBytes(of: &length) { avcc.append(contentsOf: $0) }
             avcc.append(unit)
         }
+        if vps == nil { vps = global?.0 }
+        if sps == nil { sps = global?.1 }
+        if pps == nil { pps = global?.2 }
         guard let vps, let sps, let pps, !avcc.isEmpty else { return nil }
 
         var formatDescription: CMFormatDescription?

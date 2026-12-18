@@ -17,6 +17,8 @@ final class StickerResolver {
     private let lock = NSLock()
     private var indexes: [String: [String: String]] = [:]
     private var building: Set<String> = []
+    private var missLogs = 0
+    private var missingMD5Logs = 0
 
     func sticker(md5: String, containerPath: String) -> String? {
         let key = md5.lowercased()
@@ -33,7 +35,7 @@ final class StickerResolver {
             PathTool.join(containerPath, "Library/Caches/emoticon"),
         ]
         for dir in dirs {
-            for ext in [".pic", ".gif", ".wxgf", ""] {
+            for ext in [".pic", ".gif", ".wxgf", ".wxam", ".webp", ".png", ".jpg", ".dat", ""] {
                 let candidate = PathTool.join(dir, key + ext)
                 if PathTool.exists(candidate) && PathTool.fileSize(candidate) > 0 {
                     return candidate
@@ -43,8 +45,11 @@ final class StickerResolver {
 
         lock.lock()
         if let map = indexes[containerPath] {
+            let hit = map[key]
             lock.unlock()
-            return map[key]
+            if let hit { return hit }
+            logMiss(md5: key, indexCount: map.count)
+            return nil
         }
         if building.contains(containerPath) {
             lock.unlock()
@@ -59,47 +64,78 @@ final class StickerResolver {
         building.remove(containerPath)
         lock.unlock()
         Log.info("sticker index: \(map.count) files under \(PathTool.short(containerPath))/Library")
-        return map[key]
+        if let hit = map[key] { return hit }
+        logMiss(md5: key, indexCount: map.count)
+        return nil
+    }
+
+    func noteMissingMD5() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard missingMD5Logs < 8 else { return }
+        missingMD5Logs += 1
+        Log.info("sticker miss: XML had no md5 attribute")
+    }
+
+    private func logMiss(md5: String, indexCount: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard missLogs < 12 else { return }
+        missLogs += 1
+        Log.info("sticker miss md5=\(md5) index=\(indexCount)")
     }
 
     private func buildIndex(containerPath: String) -> [String: String] {
         let fm = FileManager.default
         var map: [String: String] = [:]
-        var roots: [String] = []
         let privateRoot = PathTool.join(containerPath, "Library/WechatPrivate")
         if let entries = try? fm.contentsOfDirectory(atPath: privateRoot) {
             for entry in entries {
-                roots.append(PathTool.join(privateRoot, entry))
+                let root = PathTool.join(privateRoot, entry)
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: root, isDirectory: &isDir), isDir.boolValue else { continue }
+                var visited = 0
+                walk(root, depth: 0, hexChain: "", visited: &visited, map: &map)
             }
-        }
-        for root in roots {
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: root, isDirectory: &isDir), isDir.boolValue else { continue }
-            walk(root, depth: 0, maxDepth: 4, map: &map)
         }
         return map
     }
 
-    private func walk(_ dir: String, depth: Int, maxDepth: Int, map: inout [String: String]) {
-        guard depth <= maxDepth else { return }
+    private func walk(_ dir: String, depth: Int, hexChain: String, visited: inout Int, map: inout [String: String]) {
+        guard depth <= 8, visited < 120000 else { return }
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return }
+        visited += entries.count
         for entry in entries {
             let lower = entry.lowercased()
             let path = PathTool.join(dir, entry)
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
             if isDir.boolValue {
-                if depth >= 3 { continue }
-                if lower == "weapp" || lower == "sandbox" || lower == "videocache" || lower == "audiocache" { continue }
-                walk(path, depth: depth + 1, maxDepth: maxDepth, map: &map)
+                if depth >= 8 { continue }
+                if lower == "weapp" || lower == "sandbox" || lower == "videocache" || lower == "audiocache"
+                    || lower == "headimg" || lower == "img" || lower == "audio" || lower == "video" || lower == "opendata" {
+                    continue
+                }
+                let entryIsHex = !lower.isEmpty && lower.count <= 32 && lower.allSatisfy({ $0.isHexDigit })
+                let nextChain = entryIsHex ? (hexChain + lower) : hexChain
+                walk(path, depth: depth + 1, hexChain: nextChain, visited: &visited, map: &map)
             } else {
-                let ext = (lower as NSString).pathExtension
-                let allowed = ext.isEmpty || ["pic", "gif", "wxgf", "png", "jpg", "jpeg", "webp", "heic"].contains(ext)
-                guard allowed else { continue }
-                let base = lower.split(separator: ".").first.map(String.init) ?? lower
-                guard base.count == 32, base.allSatisfy({ $0.isHexDigit }) else { continue }
-                if map[base] == nil { map[base] = path }
+                // Stickers can be .pic/.gif/.wxgf/.wxam or anything else; match
+                // a 32-hex md5 at the end of the hex directory chain + stem,
+                // plus any filename that is exactly a 32-hex md5. Files are
+                // also indexed by stem for completeness.
+                let stem = lower.split(separator: ".", maxSplits: 1).first.map(String.init) ?? lower
+                if !stem.isEmpty, stem.allSatisfy({ $0.isHexDigit }) {
+                    let combined = hexChain + stem
+                    if combined.count >= 32 {
+                        let key = String(combined.suffix(32))
+                        if map[key] == nil { map[key] = path }
+                    }
+                }
+                if stem.count == 32, stem.allSatisfy({ $0.isHexDigit }) {
+                    if map[stem] == nil { map[stem] = path }
+                }
             }
         }
     }
