@@ -30,6 +30,16 @@ struct SettingsView: View {
     @State private var showClearConfirm = false
     @State private var showDictImporter = false
     @State private var dictStatus = WXMessageDictionary.shared.statusText
+    @State private var autoConnect = AppSettings.autoConnect
+
+    private func accountAvatarPath(_ account: WeChatAccount) -> String? {
+        guard let wxid = account.wxid, !wxid.isEmpty else { return nil }
+        return MediaResolver.avatarPath(documentsPath: account.documentsPath,
+                                        accountHash: account.folderHash,
+                                        shareRoot: app.shareRoot,
+                                        contactHash: md5Hex(wxid),
+                                        contactName: wxid)
+    }
 
     private var version: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
@@ -39,15 +49,23 @@ struct SettingsView: View {
 
     var body: some View {
         List {
-            Section("环境") {
+            Section {
+                Toggle("打开时自动连接", isOn: $autoConnect)
+                    .onChange(of: autoConnect) { _, value in
+                        AppSettings.autoConnect = value
+                    }
                 InfoRow(title: "系统", value: app.systemVersion)
                 InfoRow(title: "hotd0g 通道", value: app.hotd0gReachText)
                 InfoRow(title: "微信容器", value: app.containerPath ?? "尚未连接")
                 InfoRow(title: "微信共享目录", value: app.shareRoot ?? "未定位（头像使用占位图）")
                 InfoRow(title: "授权句柄", value: "\(SandboxBroker.shared.count) 个")
+            } header: {
+                Text("环境")
+            } footer: {
+                Text("开启后每次启动应用都会自动读取当前账号的会话，无需点击“连接微信”。")
             }
 
-            Section("微信账号") {
+            Section {
                 if app.accounts.isEmpty {
                     Text("尚未连接微信，或微信容器中没有可读账号。")
                         .font(.subheadline)
@@ -58,7 +76,7 @@ struct SettingsView: View {
                             app.selectAccount(account.id)
                         } label: {
                             HStack(spacing: 10) {
-                                AvatarView(name: account.displayName, path: nil, size: 36)
+                                AvatarView(name: account.displayName, path: accountAvatarPath(account), size: 36)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(account.displayName)
                                         .font(.subheadline.weight(.medium))
@@ -76,6 +94,12 @@ struct SettingsView: View {
                             }
                         }
                     }
+                }
+            } header: {
+                Text("微信账号")
+            } footer: {
+                if app.accounts.count > 1 {
+                    Text("点选切换当前读取的账号。")
                 }
             }
 

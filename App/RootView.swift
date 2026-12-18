@@ -56,6 +56,9 @@ struct RootView: View {
             }
             try? FileManager.default.createDirectory(at: AppSettings.exportsURL, withIntermediateDirectories: true)
             try? FileManager.default.removeItem(at: AppSettings.snapshotsURL)
+            if AppSettings.autoConnect && app.phase == .idle {
+                app.connect()
+            }
         }
         .sheet(isPresented: $showIntro) {
             IntroView {

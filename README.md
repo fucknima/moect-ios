@@ -23,7 +23,7 @@
   - 直接列举 `Data/Application`，按容器 metadata 的 `com.tencent.xin` 或微信容器的特征目录（`Library/WechatPrivate`、`Documents/mmdatastorage`、`Library/Preferences/com.tencent.xin.plist`）识别微信，多开分身容器一并识别并合并账号；
   - 对每个微信容器单独授权并校验 `Documents` 可读；
   - 头像：列举 `Shared/AppGroup`，找 `group.com.tencent.xin` 的 `share/<账号hash>/session/headImg`。
-- **账号发现**：扫描每个容器的 `Documents/<32位hash>/DB/MM.sqlite`，从 `mmsetting.archive` 解析昵称、微信号、头像地址，从 `Library/Preferences/com.tencent.xin.plist` 读取微信版本；多账号 / 多容器可切换。
+- **账号发现**：扫描每个容器的 `Documents/<32位hash>/DB/MM.sqlite`，从 `mmsetting.archive` 或新版 `Documents/MMappedKV/mmsetting.archive.<wxid>`（MMKV：键 86/87/88 与头像 URL）解析昵称、微信号、头像地址，从 `Library/Preferences/com.tencent.xin.plist` 读取微信版本；多账号 / 多容器可切换。启动时默认自动连接并恢复上次选择的账号（可在设置关闭），无需点「连接微信」。
 - **会话列表**：读取 `session/session.db` 的 `SessionAbstract`（UsrName、时间、未读）并与 `MM.sqlite` 的 `Chat_<md5>` 表合并；回退解析 `session/data` 的 protobuf 单元格数据；孤儿表也能按联系人 hash 找回。显示头像、名称、最后消息、时间、条数、未读数，支持会话搜索与多选。
 - **联系人解析**：`WCDB_Contact.sqlite` / `MM.sqlite` 的 `Friend` 表，解析 `dbContactRemark`（备注 / 昵称 / 微信号）、`dbContactChatRoom`（群成员 XML）、`dbContactHeadImage`（头像 URL）。
 - **消息查看**：气泡视图，按时间分隔；群聊显示发送者。进入会话后自动定位到底部。支持文本、图片（本地 `Img/<hash>/<id>.pic*`；新版微信的 `wxgf` HEVC 容器用 VideoToolbox 解码，解不出时依次回退 `.pic_thum` / OpenData 缩略图）、语音（`Audio/<hash>/<id>.aud`，SILK v3 解码成 WAV 后点击播放，显示时长）、视频（缩略图 + 路径）、动画表情（按消息 XML 里的 md5 在 `Library/WechatPrivate` 里找本机表情文件，支持 GIF / wxgf 首帧）、位置、名片、链接、文件（显示文件名/大小，本地有附件时点按预览分享）、音乐、小程序、视频号、引用消息、合并转发、红包、转账、音视频通话、系统消息。

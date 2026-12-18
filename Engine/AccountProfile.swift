@@ -18,6 +18,19 @@ struct AccountProfile: Equatable {
 
 enum AccountProfileReader {
     static func readProfile(documentsPath: String) -> AccountProfile {
+        var profile = readLegacyProfile(documentsPath: documentsPath)
+        if profile.wxid == nil || profile.nickname == nil || profile.alias == nil || profile.avatarURL == nil {
+            if let mmkv = readMMKVProfile(documentsPath: documentsPath) {
+                if profile.wxid == nil { profile.wxid = mmkv.wxid }
+                if profile.nickname == nil { profile.nickname = mmkv.nickname }
+                if profile.alias == nil { profile.alias = mmkv.alias }
+                if profile.avatarURL == nil { profile.avatarURL = mmkv.avatarURL }
+            }
+        }
+        return profile
+    }
+
+    private static func readLegacyProfile(documentsPath: String) -> AccountProfile {
         var profile = AccountProfile()
         let path = PathTool.join(documentsPath, "mmsetting.archive")
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), !data.isEmpty else {
@@ -40,6 +53,90 @@ enum AccountProfileReader {
             profile.avatarURL = stringValue(setting["headimgurl"]) ?? stringValue(setting["headhdimgurl"])
         }
         return profile
+    }
+
+    // Newer WeChat (8.0.x) keeps the account profile in MMKV:
+    //   Documents/MMappedKV/mmsetting.archive.<usrName>
+    // Keys: 86 = UsrName, 87 = WxName/alias, 88 = DisplayName (nickname),
+    // headimgurl / headhdimgurl = avatar URLs.
+    private static func readMMKVProfile(documentsPath: String) -> AccountProfile? {
+        let folderHash = PathTool.name(of: documentsPath)
+        let docsRoot = PathTool.parent(of: documentsPath)
+        let mmkvRoot = PathTool.join(docsRoot, "MMappedKV")
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: mmkvRoot) else { return nil }
+        let prefix = "mmsetting.archive."
+        var parsed: [(name: String, profile: AccountProfile)] = []
+        for entry in entries.sorted() where entry.hasPrefix(prefix) && !entry.hasSuffix(".crc") {
+            let name = String(entry.dropFirst(prefix.count))
+            guard !name.isEmpty else { continue }
+            let path = PathTool.join(mmkvRoot, entry)
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+                  let fields = parseMMKV(data) else { continue }
+            var profile = AccountProfile()
+            profile.wxid = fields["86"] ?? (name.hasPrefix("wxid_") ? name : nil)
+            profile.alias = fields["87"]
+            profile.nickname = fields["88"]
+            profile.avatarURL = fields["headhdimgurl"] ?? fields["headimgurl"]
+            for (key, value) in fields {
+                switch key.lowercased() {
+                case "usrname", "username", "user_name":
+                    if profile.wxid == nil { profile.wxid = value }
+                case "nickname", "displayname":
+                    if profile.nickname == nil { profile.nickname = value }
+                case "aliasname", "wxname":
+                    if profile.alias == nil { profile.alias = value }
+                default: break
+                }
+            }
+            if profile.wxid == nil, !name.isEmpty { profile.wxid = name }
+            parsed.append((name, profile))
+        }
+        guard !parsed.isEmpty else { return nil }
+        for item in parsed where md5Hex(item.name) == folderHash { return item.profile }
+        for item in parsed {
+            if let wxid = item.profile.wxid, md5Hex(wxid) == folderHash { return item.profile }
+        }
+        if parsed.count == 1 { return parsed[0].profile }
+        return parsed.first?.profile
+    }
+
+    private static func parseMMKV(_ data: Data) -> [String: String]? {
+        let bytes = [UInt8](data)
+        guard bytes.count > 8 else { return nil }
+        let declared = Int(bytes[0]) | Int(bytes[1]) << 8 | Int(bytes[2]) << 16 | Int(bytes[3]) << 24
+        var end = bytes.count
+        if declared > 0, declared + 4 <= bytes.count { end = declared + 4 }
+
+        func readVarint(_ p: inout Int, _ limit: Int) -> Int? {
+            var result = 0
+            var shift = 0
+            while p < limit, shift <= 28 {
+                let b = Int(bytes[p])
+                p += 1
+                result |= (b & 0x7F) << shift
+                if b & 0x80 == 0 { return result }
+                shift += 7
+            }
+            return nil
+        }
+
+        var pos = 8
+        var out: [String: String] = [:]
+        while pos < end {
+            guard let keyLen = readVarint(&pos, end), keyLen > 0, keyLen <= 4096, pos + keyLen <= end else { break }
+            let key = String(decoding: bytes[pos..<(pos + keyLen)], as: UTF8.self)
+            pos += keyLen
+            guard let valueLen = readVarint(&pos, end), valueLen > 0, pos + valueLen <= end else { break }
+            let valueStart = pos
+            var innerPos = pos
+            if let payloadLen = readVarint(&innerPos, valueStart + valueLen),
+               payloadLen >= 0, innerPos + payloadLen <= valueStart + valueLen {
+                let raw = bytes[innerPos..<(innerPos + payloadLen)]
+                out[key] = String(decoding: raw, as: UTF8.self)
+            }
+            pos = valueStart + valueLen
+        }
+        return out.isEmpty ? nil : out
     }
 
     static func readWechatVersion(containerPath: String) -> String? {

@@ -146,21 +146,40 @@ struct HomeView: View {
         case .ready:
             Section {
                 HStack(spacing: 12) {
-                    Image(systemName: "checkmark.shield.fill")
-                        .font(.title2)
-                        .foregroundStyle(.green)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("已连接微信")
-                            .font(.headline)
-                        Text(app.selectedAccount?.secondaryLine ?? PathTool.short(app.containerPath ?? ""))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                    if let account = app.selectedAccount {
+                        AvatarView(name: account.displayName, path: accountAvatarPath(account), size: 40)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(account.displayName)
+                                .font(.headline)
+                                .lineLimit(1)
+                            Text(account.secondaryLine.isEmpty ? PathTool.short(app.containerPath ?? "") : account.secondaryLine)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    } else {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.title2)
+                            .foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("已连接微信")
+                                .font(.headline)
+                            Text(PathTool.short(app.containerPath ?? ""))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
-                    Button("刷新") { app.connect() }
-                        .font(.subheadline)
+                    Button {
+                        app.connect()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.body.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("刷新")
                 }
+                .padding(.vertical, 2)
             }
         }
     }
@@ -173,7 +192,7 @@ struct HomeView: View {
                     app.selectAccount(account.id)
                 } label: {
                     HStack(spacing: 10) {
-                        AvatarView(name: account.displayName, path: nil, size: 36)
+                        AvatarView(name: account.displayName, path: accountAvatarPath(account), size: 36)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(account.displayName)
                                 .font(.subheadline.weight(.medium))
@@ -310,6 +329,15 @@ struct HomeView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.bar)
+    }
+
+    private func accountAvatarPath(_ account: WeChatAccount) -> String? {
+        guard let wxid = account.wxid, !wxid.isEmpty else { return nil }
+        return MediaResolver.avatarPath(documentsPath: account.documentsPath,
+                                        accountHash: account.folderHash,
+                                        shareRoot: app.shareRoot,
+                                        contactHash: md5Hex(wxid),
+                                        contactName: wxid)
     }
 
     private var allFilteredSelected: Bool {
