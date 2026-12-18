@@ -113,17 +113,20 @@ enum ExportEngine {
         let folderName = folderURL.lastPathComponent
         var fileCount = 0
         var totalBytes: UInt64 = 0
+        // Compare canonical paths: FileManager hands back /private/var/... URLs
+        // while documentsURL is /var/..., and a raw hasPrefix would drop every file.
+        let canonicalBase = PathTool.canonical(folderURL.path)
         if let enumerator = manager.enumerator(at: folderURL,
-                                                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                                                includingPropertiesForKeys: nil,
                                                 options: [.skipsHiddenFiles]) {
             for case let fileURL as URL in enumerator {
-                let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                guard values?.isRegularFile == true else { continue }
                 let fullPath = fileURL.path
-                let prefix = folderURL.path + "/"
-                guard fullPath.hasPrefix(prefix) else { continue }
-                let relative = String(fullPath.dropFirst(prefix.count))
-                let size = UInt64(values?.fileSize ?? 0)
+                let canonical = PathTool.canonical(fullPath)
+                guard canonical.hasPrefix(canonicalBase + "/") else { continue }
+                var isDir: ObjCBool = false
+                guard manager.fileExists(atPath: fullPath, isDirectory: &isDir), !isDir.boolValue else { continue }
+                let relative = String(canonical.dropFirst(canonicalBase.count + 1))
+                let size = UInt64(PathTool.fileSize(fullPath))
                 do {
                     try writer.addFile(at: fullPath, name: folderName + "/" + relative)
                 } catch {
@@ -134,7 +137,7 @@ enum ExportEngine {
                 totalBytes += size
             }
         }
-        Log.info("zip: files=\(fileCount) bytes=\(totalBytes)")
+        Log.info("zip: folder=\(folderURL.lastPathComponent) files=\(fileCount) bytes=\(totalBytes)")
         try writer.finish()
         Log.info("zip done: bytes=\(PathTool.fileSize(zipURL.path))")
         return zipURL

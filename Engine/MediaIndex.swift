@@ -296,7 +296,7 @@ final class AvatarResolver {
         var dirCounts: [(String, Int)] = []
         var visitedEntries = 0
         func scanTree(_ dir: String, depth: Int, added: inout Int) {
-            guard depth <= 5, visitedEntries < 60000 else { return }
+            guard depth <= 8, visitedEntries < 120000 else { return }
             guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return }
             visitedEntries += entries.count
             for entry in entries {
@@ -305,12 +305,12 @@ final class AvatarResolver {
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: p, isDirectory: &isDir) else { continue }
                 if isDir.boolValue {
-                    if depth < 5 { scanTree(p, depth: depth + 1, added: &added) }
+                    if depth < 8 { scanTree(p, depth: depth + 1, added: &added) }
                     continue
                 }
-                let ext = (lower as NSString).pathExtension
-                let allowed = ext.isEmpty || ["pic", "jpg", "jpeg", "png", "webp", "heic", "gif", "wxgf", "bmp"].contains(ext)
-                guard allowed else { continue }
+                // Inside WechatPrivate/.../HeadImg every regular file is
+                // avatar data, whatever its extension; match hash anywhere in
+                // the name and also remember the raw stem (wxid-based names).
                 for key in hexKeys(in: lower) {
                     if index.byHash[key] == nil {
                         index.byHash[key] = p
@@ -320,6 +320,7 @@ final class AvatarResolver {
                 let stem = lower.split(separator: ".", maxSplits: 1).first.map(String.init) ?? lower
                 if !stem.isEmpty, index.byName[stem] == nil {
                     index.byName[stem] = p
+                    added += 1
                 }
             }
         }
@@ -353,7 +354,10 @@ final class AvatarResolver {
             describe(PathTool.join(shareRoot, accountHash + "/session/headImg"), "share/<account>/session/headImg")
         }
         describe(PathTool.join(privateRoot, accountHash), "WechatPrivate/<account>")
-        describe(PathTool.join(privateRoot, accountHash + "/HeadImg"), "WechatPrivate/<account>/HeadImg")
+        let privHead = PathTool.join(privateRoot, accountHash + "/HeadImg")
+        describe(privHead, "WechatPrivate/<account>/HeadImg")
+        describe(PathTool.join(privHead, "0"), "WechatPrivate/<account>/HeadImg/0")
+        describe(PathTool.join(privHead, "1"), "WechatPrivate/<account>/HeadImg/1")
         describe(PathTool.join(privateRoot, accountHash + "/headImg"), "WechatPrivate/<account>/headImg")
         return index
     }
