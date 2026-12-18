@@ -161,7 +161,8 @@ final class AvatarResolver {
             for base in names {
                 for ext in [".pic", ".jpg", ".png", ""] {
                     let candidate = PathTool.join(dir, base + ext)
-                    if PathTool.exists(candidate) && PathTool.fileSize(candidate) > 0 {
+                    var isDir: ObjCBool = false
+                    if FileManager.default.fileExists(atPath: candidate, isDirectory: &isDir), !isDir.boolValue {
                         return candidate
                     }
                 }
@@ -310,7 +311,6 @@ final class AvatarResolver {
                 let ext = (lower as NSString).pathExtension
                 let allowed = ext.isEmpty || ["pic", "jpg", "jpeg", "png", "webp", "heic", "gif", "wxgf", "bmp"].contains(ext)
                 guard allowed else { continue }
-                guard PathTool.fileSize(p) > 0 else { continue }
                 for key in hexKeys(in: lower) {
                     if index.byHash[key] == nil {
                         index.byHash[key] = p
