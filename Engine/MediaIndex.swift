@@ -295,8 +295,8 @@ final class AvatarResolver {
         var scanned = Set<String>()
         var dirCounts: [(String, Int)] = []
         var visitedEntries = 0
-        func scanTree(_ dir: String, depth: Int, added: inout Int) {
-            guard depth <= 8, visitedEntries < 120000 else { return }
+        func scanTree(_ dir: String, depth: Int, hexChain: String, added: inout Int) {
+            guard depth <= 16, visitedEntries < 120000 else { return }
             guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return }
             visitedEntries += entries.count
             for entry in entries {
@@ -304,20 +304,34 @@ final class AvatarResolver {
                 let p = PathTool.join(dir, entry)
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: p, isDirectory: &isDir) else { continue }
+                let entryIsHex = !lower.isEmpty && lower.count <= 32 && lower.allSatisfy({ $0.isHexDigit })
                 if isDir.boolValue {
-                    if depth < 8 { scanTree(p, depth: depth + 1, added: &added) }
+                    let childChain = entryIsHex ? (hexChain + lower) : hexChain
+                    if depth < 16 { scanTree(p, depth: depth + 1, hexChain: childChain, added: &added) }
                     continue
                 }
-                // Inside WechatPrivate/.../HeadImg every regular file is
-                // avatar data, whatever its extension; match hash anywhere in
-                // the name and also remember the raw stem (wxid-based names).
+                // Inside WechatPrivate/.../HeadImg avatars are bucketed by hex
+                // path components (e.g. HeadImg/0/61/<remaining 30 hex>): join
+                // the hex directory chain and the file stem and match the
+                // last 32 hex chars as the contact md5.
+                let stem = lower.split(separator: ".", maxSplits: 1).first.map(String.init) ?? lower
+                let stemIsHex = !stem.isEmpty && stem.allSatisfy({ $0.isHexDigit })
+                if stemIsHex {
+                    let combined = hexChain + stem
+                    if combined.count >= 32 {
+                        let key = String(combined.suffix(32))
+                        if index.byHash[key] == nil {
+                            index.byHash[key] = p
+                            added += 1
+                        }
+                    }
+                }
                 for key in hexKeys(in: lower) {
                     if index.byHash[key] == nil {
                         index.byHash[key] = p
                         added += 1
                     }
                 }
-                let stem = lower.split(separator: ".", maxSplits: 1).first.map(String.init) ?? lower
                 if !stem.isEmpty, index.byName[stem] == nil {
                     index.byName[stem] = p
                     added += 1
@@ -327,7 +341,7 @@ final class AvatarResolver {
         for dir in dirs where !scanned.contains(dir) {
             scanned.insert(dir)
             var added = 0
-            scanTree(dir, depth: 0, added: &added)
+            scanTree(dir, depth: 0, hexChain: "", added: &added)
             if added > 0 { dirCounts.append((dir, added)) }
         }
         for (dir, count) in dirCounts.prefix(6) {
@@ -359,6 +373,10 @@ final class AvatarResolver {
         describe(PathTool.join(privHead, "0"), "WechatPrivate/<account>/HeadImg/0")
         describe(PathTool.join(privHead, "1"), "WechatPrivate/<account>/HeadImg/1")
         describe(PathTool.join(privateRoot, accountHash + "/headImg"), "WechatPrivate/<account>/headImg")
+        if index.byHash.isEmpty, !index.byName.isEmpty {
+            let sample = index.byName.keys.sorted().prefix(8).joined(separator: ",")
+            Log.info("avatar name sample: [\(sample)]")
+        }
         return index
     }
 
