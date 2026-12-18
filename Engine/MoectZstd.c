@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <CommonCrypto/CommonCrypto.h>
+#include <zlib.h>
 #include "zstd.h"
 
 int MoectZstdDecompress(const uint8_t *src, size_t srcLen,
@@ -97,4 +98,9 @@ int MoectAES256CBCDecrypt(const uint8_t *src, size_t srcLen,
     *out = buf;
     *outLen = moved;
     return 0;
+}
+
+uint32_t MoectCRC32(uint32_t crc, const uint8_t *buf, size_t len) {
+    if (!buf || len == 0) return crc;
+    return (uint32_t)crc32((uLong)crc, (const Bytef *)buf, (uInt)len);
 }

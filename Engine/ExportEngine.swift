@@ -111,20 +111,32 @@ enum ExportEngine {
         let writer = try ZipWriter(url: zipURL)
         let manager = FileManager.default
         let folderName = folderURL.lastPathComponent
+        var fileCount = 0
+        var totalBytes: UInt64 = 0
         if let enumerator = manager.enumerator(at: folderURL,
-                                                includingPropertiesForKeys: [.isRegularFileKey],
+                                                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                                                 options: [.skipsHiddenFiles]) {
             for case let fileURL as URL in enumerator {
-                let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
+                let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
                 guard values?.isRegularFile == true else { continue }
                 let fullPath = fileURL.path
                 let prefix = folderURL.path + "/"
                 guard fullPath.hasPrefix(prefix) else { continue }
                 let relative = String(fullPath.dropFirst(prefix.count))
-                try writer.addFile(at: fullPath, name: folderName + "/" + relative)
+                let size = UInt64(values?.fileSize ?? 0)
+                do {
+                    try writer.addFile(at: fullPath, name: folderName + "/" + relative)
+                } catch {
+                    Log.error("zip add failed: \(relative) bytes=\(size) — \(error.localizedDescription)")
+                    throw error
+                }
+                fileCount += 1
+                totalBytes += size
             }
         }
+        Log.info("zip: files=\(fileCount) bytes=\(totalBytes)")
         try writer.finish()
+        Log.info("zip done: bytes=\(PathTool.fileSize(zipURL.path))")
         return zipURL
     }
 

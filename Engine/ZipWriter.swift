@@ -80,13 +80,13 @@ final class ZipWriter {
         }
         defer { try? reader.close() }
 
-        let chunkSize = 1 << 20
+        let chunkSize = 4 << 20
         var crc: UInt32 = 0xFFFFFFFF
         while true {
             let chunk = try? reader.read(upToCount: chunkSize)
             guard let chunk, !chunk.isEmpty else { break }
-            for byte in chunk {
-                crc = CRC32.update(crc, byte)
+            crc = chunk.withUnsafeBytes { raw in
+                MoectCRC32(crc, raw.bindMemory(to: UInt8.self).baseAddress, chunk.count)
             }
         }
         crc ^= 0xFFFFFFFF

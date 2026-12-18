@@ -50,3 +50,4 @@ targets:
         OTHER_LDFLAGS:
           - "$(inherited)"
           - "-lsqlite3"
+          - "-lz"

@@ -19,6 +19,9 @@ int MoectZstdDecompress(const uint8_t *src, size_t srcLen,
                         const uint8_t *dict, size_t dictLen,
                         uint8_t **out, size_t *outLen);
 
+/// zlib crc32 (running value passed in like zlib's crc32()).
+uint32_t MoectCRC32(uint32_t crc, const uint8_t *buf, size_t len);
+
 /// AES-256-CBC decrypt with PKCS#7 padding; key must be 32 bytes, iv 16 bytes.
 int MoectAES256CBCDecrypt(const uint8_t *src, size_t srcLen,
                           const uint8_t *key, const uint8_t *iv,

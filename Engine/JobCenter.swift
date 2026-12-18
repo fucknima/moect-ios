@@ -112,6 +112,7 @@ final class JobCenter: ObservableObject {
     }
 
     private func fail(id: UUID, error: Error) {
+        Log.error("export failed: \(error.localizedDescription)")
         if let index = jobs.firstIndex(where: { $0.id == id }) {
             jobs[index].state = .failed
             jobs[index].progress = 0
