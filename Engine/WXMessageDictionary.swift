@@ -94,16 +94,41 @@ final class WXMessageDictionary {
         if loaded[5] == nil, let data = try? Data(contentsOf: legacyCacheURL), dictionaryIntact(data), let id = dictionaryID(data) {
             loaded[id] = data
         }
+        // Built-in dictionary shipped with the app (from WeChat.app/MsgDict.zstd).
+        // A dictionary the user imported later (same id) wins over the built-in
+        // copy; a stale copy of an older built-in dictionary gets replaced when
+        // the app ships a new one.
+        var bundled = false
+        var bundledData: Data?
+        if let url = Bundle.main.url(forResource: "msgdict_5", withExtension: "bin"),
+           let data = try? Data(contentsOf: url),
+           dictionaryIntact(data), dictionaryID(data) != nil {
+            bundledData = data
+        } else if let url = Bundle.main.url(forResource: "MsgDict", withExtension: "zstd"),
+                  let raw = try? Data(contentsOf: url), let data = unwrap(raw), dictionaryIntact(data) {
+            bundledData = data
+        }
+        if let bundledData, let id = dictionaryID(bundledData) {
+            let defaultsKey = "Moect.bundledDictMD5"
+            let oldBundledMD5 = UserDefaults.standard.string(forKey: defaultsKey)
+            let cachedMD5 = loaded[id].map { md5Hex($0) }
+            if loaded[id] == nil || cachedMD5 == oldBundledMD5 {
+                loaded[id] = bundledData
+                bundled = true
+            }
+            UserDefaults.standard.set(md5Hex(bundledData), forKey: defaultsKey)
+        }
 
         lock.lock()
         dicts = loaded
         if !loaded.isEmpty {
             let ids = loaded.keys.sorted().map(String.init).joined(separator: ",")
-            lastStatus = "已加载字典 id \(ids)（\(loaded.values.first?.count ?? 0) 字节）"
+            let prefix = bundled ? "内置字典" : "已加载字典"
+            lastStatus = "\(prefix) id \(ids)（\(loaded[5]?.count ?? loaded.values.first?.count ?? 0) 字节）"
         }
         lock.unlock()
         if !loaded.isEmpty {
-            Log.info("msgdict: loaded cached dictionaries ids=\(loaded.keys.sorted())")
+            Log.info("msgdict: loaded dictionaries ids=\(loaded.keys.sorted()) bundled=\(bundled) id5=\(dictionaryID(loaded[5] ?? Data()) ?? 0) md5=\(loaded[5].map { md5Hex($0) } ?? "")")
         }
     }
 

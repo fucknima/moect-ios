@@ -49,5 +49,11 @@ WechatExporter (iOS schema reference)
   License: GPL-2.0. Used as a reference for the iOS WeChat file layout and
   message types. No C++ code from WechatExporter is included.
 
+WeChat message dictionary (MsgDict)
+  Resources/msgdict_5.bin is the unpacked WCDB zstd dictionary (dictionary id
+  5) taken from the user's own WeChat iOS app resource MsgDict.zstd. It is
+  used only to decompress the user's local chat message bodies, is not part
+  of the open-source code, and remains Tencent's content.
+
 The app is an independent community project and is not affiliated with
 WeChat, Tencent or any of the above projects' authors.
