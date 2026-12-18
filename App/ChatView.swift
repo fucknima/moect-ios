@@ -358,7 +358,8 @@ struct MessageBubble: View {
             return MediaResolver.avatarPath(documentsPath: store.account.documentsPath,
                                             accountHash: store.account.folderHash,
                                             shareRoot: store.shareRoot,
-                                            contactHash: md5Hex(senderId))
+                                            contactHash: md5Hex(senderId),
+                                            contactName: senderId)
         }
         return session.avatarPath
     }

@@ -560,7 +560,8 @@ final class WeChatAccountStore {
         let avatar = MediaResolver.avatarPath(documentsPath: account.documentsPath,
                                               accountHash: accountHash,
                                               shareRoot: shareRoot,
-                                              contactHash: hash)
+                                              contactHash: hash,
+                                              contactName: usrName)
 
         return ChatSession(id: usrName,
                            usrName: usrName,
@@ -1005,7 +1006,8 @@ final class WeChatAccountStore {
         MediaResolver.avatarPath(documentsPath: account.documentsPath,
                                  accountHash: accountHash,
                                  shareRoot: shareRoot,
-                                 contactHash: session.hash)
+                                 contactHash: session.hash,
+                                 contactName: session.usrName)
     }
 
     func accountAvatarPath() -> String? {
@@ -1015,7 +1017,8 @@ final class WeChatAccountStore {
             if let path = MediaResolver.avatarPath(documentsPath: account.documentsPath,
                                                    accountHash: accountHash,
                                                    shareRoot: shareRoot,
-                                                   contactHash: hash) {
+                                                   contactHash: hash,
+                                                   contactName: value) {
                 return path
             }
         }

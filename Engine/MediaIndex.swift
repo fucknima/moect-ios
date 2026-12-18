@@ -108,22 +108,29 @@ final class StickerResolver {
 final class AvatarResolver {
     static let shared = AvatarResolver()
 
+    private struct AvatarIndex {
+        var byHash: [String: String] = [:]
+        var byName: [String: String] = [:]
+    }
+
     private let lock = NSLock()
-    private var indexes: [String: [String: String]] = [:]
+    private var indexes: [String: AvatarIndex] = [:]
     private var buildAttempted: Set<String> = []
     private var missLogs = 0
 
     func avatar(contactHash: String, documentsPath: String, accountHash: String,
-                shareRoot: String?, containerPath: String) -> String? {
+                shareRoot: String?, containerPath: String, contactName: String? = nil) -> String? {
         let hash = contactHash.lowercased()
         guard hash.count == 32 else { return nil }
+        let lowerName = contactName?.lowercased()
 
         let key = containerPath + "|" + accountHash + "|" + (shareRoot ?? "")
         // 0. Once the index exists, use it directly.
         lock.lock()
-        if let map = indexes[key] {
+        if let index = indexes[key] {
             lock.unlock()
-            if let hit = map[hash] { return hit }
+            if let hit = index.byHash[hash] { return hit }
+            if let name = lowerName, let hit = index.byName[name] { return hit }
             logMiss(hash: hash, shareRoot: shareRoot, containerPath: containerPath, accountHash: accountHash)
             return nil
         }
@@ -149,19 +156,24 @@ final class AvatarResolver {
             dirs.append(PathTool.join(privateRoot, sub))
         }
         for dir in dirs {
-            for ext in [".pic", ".jpg", ".png", ""] {
-                let candidate = PathTool.join(dir, hash + ext)
-                if PathTool.exists(candidate) && PathTool.fileSize(candidate) > 0 {
-                    return candidate
+            var names = [hash]
+            if let lowerName, !lowerName.isEmpty, lowerName != hash { names.append(lowerName) }
+            for base in names {
+                for ext in [".pic", ".jpg", ".png", ""] {
+                    let candidate = PathTool.join(dir, base + ext)
+                    if PathTool.exists(candidate) && PathTool.fileSize(candidate) > 0 {
+                        return candidate
+                    }
                 }
             }
         }
 
         // 2. Index scan (once per account/container).
         lock.lock()
-        if let map = indexes[key] {
+        if let index = indexes[key] {
             lock.unlock()
-            if let hit = map[hash] { return hit }
+            if let hit = index.byHash[hash] { return hit }
+            if let name = lowerName, let hit = index.byName[name] { return hit }
             logMiss(hash: hash, shareRoot: shareRoot, containerPath: containerPath, accountHash: accountHash)
             return nil
         }
@@ -172,21 +184,22 @@ final class AvatarResolver {
         buildAttempted.insert(key)
         lock.unlock()
 
-        let map = buildIndex(shareRoot: shareRoot, documentsPath: documentsPath,
-                             accountHash: accountHash, containerPath: containerPath)
+        let index = buildIndex(shareRoot: shareRoot, documentsPath: documentsPath,
+                               accountHash: accountHash, containerPath: containerPath)
         lock.lock()
-        indexes[key] = map
+        indexes[key] = index
         lock.unlock()
-        Log.info("avatar index: \(map.count) files shareRoot=\(shareRoot != nil) account=\(accountHash.prefix(8))")
-        if let hit = map[hash] { return hit }
+        Log.info("avatar index: \(index.byHash.count) hash files, \(index.byName.count) named files shareRoot=\(shareRoot != nil) account=\(accountHash.prefix(8))")
+        if let hit = index.byHash[hash] { return hit }
+        if let name = lowerName, let hit = index.byName[name] { return hit }
         logMiss(hash: hash, shareRoot: shareRoot, containerPath: containerPath, accountHash: accountHash)
         return nil
     }
 
     private func buildIndex(shareRoot: String?, documentsPath: String,
-                            accountHash: String, containerPath: String) -> [String: String] {
+                            accountHash: String, containerPath: String) -> AvatarIndex {
         let fm = FileManager.default
-        var map: [String: String] = [:]
+        var index = AvatarIndex()
         var dirs: [String] = []
 
         func addAccountDirs(_ base: String) {
@@ -259,25 +272,61 @@ final class AvatarResolver {
         }
         collectHeadDirs(privateRoot, depth: 0)
 
+        func hexKeys(in name: String) -> [String] {
+            var keys: [String] = []
+            var run = ""
+            func flush() {
+                if run.count == 32 {
+                    keys.append(run)
+                } else if run.count > 32 {
+                    keys.append(String(run.prefix(32)))
+                    keys.append(String(run.suffix(32)))
+                }
+                run = ""
+            }
+            for ch in name {
+                if ch.isHexDigit { run.append(ch) } else { flush() }
+            }
+            flush()
+            return keys
+        }
+
         var scanned = Set<String>()
         var dirCounts: [(String, Int)] = []
-        for dir in dirs where !scanned.contains(dir) {
-            scanned.insert(dir)
-            guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { continue }
-            var added = 0
+        var visitedEntries = 0
+        func scanTree(_ dir: String, depth: Int, added: inout Int) {
+            guard depth <= 5, visitedEntries < 60000 else { return }
+            guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return }
+            visitedEntries += entries.count
             for entry in entries {
                 let lower = entry.lowercased()
-                let ext = (lower as NSString).pathExtension
-                let allowed = ext.isEmpty || ["pic", "jpg", "jpeg", "png", "webp", "heic"].contains(ext)
-                guard allowed else { continue }
-                let base = lower.split(separator: ".").first.map(String.init) ?? lower
-                guard base.count == 32, base.allSatisfy({ $0.isHexDigit }) else { continue }
                 let p = PathTool.join(dir, entry)
                 var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: p, isDirectory: &isDir), !isDir.boolValue,
-                      PathTool.fileSize(p) > 0 else { continue }
-                if map[base] == nil { map[base] = p; added += 1 }
+                guard fm.fileExists(atPath: p, isDirectory: &isDir) else { continue }
+                if isDir.boolValue {
+                    if depth < 5 { scanTree(p, depth: depth + 1, added: &added) }
+                    continue
+                }
+                let ext = (lower as NSString).pathExtension
+                let allowed = ext.isEmpty || ["pic", "jpg", "jpeg", "png", "webp", "heic", "gif", "wxgf", "bmp"].contains(ext)
+                guard allowed else { continue }
+                guard PathTool.fileSize(p) > 0 else { continue }
+                for key in hexKeys(in: lower) {
+                    if index.byHash[key] == nil {
+                        index.byHash[key] = p
+                        added += 1
+                    }
+                }
+                let stem = lower.split(separator: ".", maxSplits: 1).first.map(String.init) ?? lower
+                if !stem.isEmpty, index.byName[stem] == nil {
+                    index.byName[stem] = p
+                }
             }
+        }
+        for dir in dirs where !scanned.contains(dir) {
+            scanned.insert(dir)
+            var added = 0
+            scanTree(dir, depth: 0, added: &added)
             if added > 0 { dirCounts.append((dir, added)) }
         }
         for (dir, count) in dirCounts.prefix(6) {
@@ -301,9 +350,12 @@ final class AvatarResolver {
             describe(shareRoot, "share")
             describe(PathTool.join(shareRoot, accountHash), "share/<account>")
             describe(PathTool.join(shareRoot, accountHash + "/session"), "share/<account>/session")
+            describe(PathTool.join(shareRoot, accountHash + "/session/headImg"), "share/<account>/session/headImg")
         }
         describe(PathTool.join(privateRoot, accountHash), "WechatPrivate/<account>")
-        return map
+        describe(PathTool.join(privateRoot, accountHash + "/HeadImg"), "WechatPrivate/<account>/HeadImg")
+        describe(PathTool.join(privateRoot, accountHash + "/headImg"), "WechatPrivate/<account>/headImg")
+        return index
     }
 
     private func logMiss(hash: String, shareRoot: String?, containerPath: String, accountHash: String) {

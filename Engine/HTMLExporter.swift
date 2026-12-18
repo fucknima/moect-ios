@@ -383,10 +383,13 @@ enum HTMLExporter {
         }
         var avatarHTML: String
         if options.includeAvatars {
+            let avatarName = message.isOutgoing ? (account.wxid ?? account.folderHash)
+                : (session.isGroup ? (message.senderId ?? session.usrName) : session.usrName)
             let path = MediaResolver.avatarPath(documentsPath: account.documentsPath,
                                                 accountHash: account.folderHash,
                                                 shareRoot: store.shareRoot,
-                                                contactHash: avatarHash)
+                                                contactHash: avatarHash,
+                                                contactName: avatarName)
             if let path, let relative = collector.copyAvatar(source: path, hash: avatarHash) {
                 avatarHTML = "<div class=\"avatar\"><img src=\"../\(escapeAttr(relative))\" alt=\"\"></div>"
             } else {

@@ -70,13 +70,15 @@ struct MediaResolver {
 
     /// Avatar for a contact hash. Tries both the App Group share tree and
     /// the account's own session/headImg folder.
-    static func avatarPath(documentsPath: String, accountHash: String, shareRoot: String?, contactHash: String) -> String? {
+    static func avatarPath(documentsPath: String, accountHash: String, shareRoot: String?,
+                           contactHash: String, contactName: String? = nil) -> String? {
         let containerPath = PathTool.parent(of: PathTool.parent(of: documentsPath))
         return AvatarResolver.shared.avatar(contactHash: contactHash,
                                             documentsPath: documentsPath,
                                             accountHash: accountHash,
                                             shareRoot: shareRoot,
-                                            containerPath: containerPath)
+                                            containerPath: containerPath,
+                                            contactName: contactName)
     }
 
     var containerPath: String {
