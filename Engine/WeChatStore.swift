@@ -591,7 +591,7 @@ final class WeChatAccountStore {
             let decoded = MessageDecoder.decode(rawType: type, content: body, media: media)
             var text = decoded.text.replacingOccurrences(of: "\n", with: " ")
             if text.count > 40 { text = String(text.prefix(40)) + "…" }
-            return "\(name): \(text)"
+            return "\(name): \(WeChatEmoji.render(text))"
         }
         let media = MediaResolver(documentsPath: account.documentsPath,
                                   accountHash: accountHash,
@@ -601,7 +601,7 @@ final class WeChatAccountStore {
         let decoded = MessageDecoder.decode(rawType: type, content: body, media: media)
         var text = decoded.text.replacingOccurrences(of: "\n", with: " ")
         if text.count > 48 { text = String(text.prefix(48)) + "…" }
-        return text
+        return WeChatEmoji.render(text)
     }
 
     // MARK: - Cell data

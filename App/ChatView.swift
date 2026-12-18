@@ -384,7 +384,7 @@ struct MessageBubble: View {
         switch message.kind {
         case .text:
             bubble {
-                Text(message.text)
+                Text(WeChatEmoji.render(message.text))
                     .foregroundStyle(bubbleTextColor)
                     .textSelection(.enabled)
             }
@@ -492,7 +492,7 @@ struct MessageBubble: View {
         case .quote:
             bubble {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(message.text)
+                    Text(WeChatEmoji.render(message.text))
                         .foregroundStyle(bubbleTextColor)
                     if let subtitle = message.subtitle, !subtitle.isEmpty {
                         Text(subtitle)
@@ -509,7 +509,7 @@ struct MessageBubble: View {
             }
 
         case .call:
-            bubble { Text(message.text).foregroundStyle(bubbleTextColor) }
+            bubble { Text(WeChatEmoji.render(message.text)).foregroundStyle(bubbleTextColor) }
 
         case .system, .notice:
             EmptyView()
@@ -517,7 +517,7 @@ struct MessageBubble: View {
         case .other:
             bubble {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(message.text)
+                    Text(WeChatEmoji.render(message.text))
                         .foregroundStyle(bubbleTextColor)
                     if let subtitle = message.subtitle, !subtitle.isEmpty {
                         Text(subtitle)

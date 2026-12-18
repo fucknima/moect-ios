@@ -425,7 +425,7 @@ enum HTMLExporter {
                                       collector: inout AssetCollector) -> String {
         switch message.kind {
         case .text:
-            return "<div class=\"bubble\">\(escapeHTML(message.text))</div>"
+            return "<div class=\"bubble\">\(escapeHTML(WeChatEmoji.render(message.text)))</div>"
 
         case .image:
             if options.includeImages,
@@ -540,7 +540,7 @@ enum HTMLExporter {
             return "<div class=\"bubble card\"><div class=\"card-title\">▶ 视频号 · \(escapeHTML(title))</div>\(sub)</div>"
 
         case .quote:
-            let main = "<div class=\"quote-main\">\(escapeHTML(message.text))</div>"
+            let main = "<div class=\"quote-main\">\(escapeHTML(WeChatEmoji.render(message.text)))</div>"
             var ref = ""
             if let sub = message.subtitle {
                 ref = "<div class=\"quote-ref\">\(escapeHTML(sub))</div>"
@@ -564,7 +564,7 @@ enum HTMLExporter {
             return "<div class=\"bubble card\"><div class=\"card-title\">💸 转账 \(escapeHTML(title))</div>\(sub)</div>"
 
         case .call:
-            return "<div class=\"bubble placeholder\">☎️ \(escapeHTML(message.text))</div>"
+            return "<div class=\"bubble placeholder\">☎️ \(escapeHTML(WeChatEmoji.render(message.text)))</div>"
 
         case .system, .notice:
             return "<div class=\"notice\">\(escapeHTML(message.text))</div>"
@@ -572,7 +572,7 @@ enum HTMLExporter {
         case .other:
             var sub = ""
             if let detail = message.subtitle, !detail.isEmpty { sub = "<div class=\"card-sub\">\(escapeHTML(detail))</div>" }
-            return "<div class=\"bubble card\"><div class=\"card-title\">\(escapeHTML(message.text))</div>\(sub)</div>"
+            return "<div class=\"bubble card\"><div class=\"card-title\">\(escapeHTML(WeChatEmoji.render(message.text)))</div>\(sub)</div>"
         }
     }
 
