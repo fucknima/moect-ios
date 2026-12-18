@@ -257,6 +257,7 @@ final class WeChatAccountStore {
         func copy(_ source: String, to relative: String) throws {
             let target = PathTool.join(snapshotDir, relative)
             guard PathTool.exists(source) else { return }
+            try? manager.createDirectory(atPath: PathTool.parent(of: target), withIntermediateDirectories: true)
             if PathTool.exists(target) { try? manager.removeItem(atPath: target) }
             do {
                 try WeChatAccountStore.copyFileContents(from: source, to: target)
@@ -296,9 +297,14 @@ final class WeChatAccountStore {
             let ftsPath = PathTool.join(ftsRoot, "fts_message.db")
             if PathTool.exists(ftsPath) {
                 Log.info("fts snapshot: bytes=\(PathTool.fileSize(ftsPath))")
-                try? copy(ftsPath, to: "fts/fts_message.db")
-                try? copy(ftsPath + "-wal", to: "fts/fts_message.db-wal")
-                try? copy(ftsPath + "-shm", to: "fts/fts_message.db-shm")
+                do {
+                    try copy(ftsPath, to: "fts/fts_message.db")
+                    try copy(ftsPath + "-wal", to: "fts/fts_message.db-wal")
+                    try copy(ftsPath + "-shm", to: "fts/fts_message.db-shm")
+                    Log.info("fts snapshot copied: \(PathTool.fileSize(PathTool.join(snapshotDir, "fts/fts_message.db")))")
+                } catch {
+                    Log.error("fts snapshot failed: \(error.localizedDescription)")
+                }
             } else {
                 Log.info("fts snapshot: no fts_message.db")
             }
@@ -908,7 +914,18 @@ final class WeChatAccountStore {
         ftsLock.unlock()
 
         let path = PathTool.join(snapshotDir, "fts/fts_message.db")
-        guard PathTool.exists(path), let db = try? SQLiteDB(path: path, readonly: false) else { return }
+        guard PathTool.exists(path) else {
+            Log.info("fts ready: snapshot missing at \(PathTool.short(path))")
+            return
+        }
+        let opened: SQLiteDB
+        do {
+            opened = try SQLiteDB(path: path, readonly: false)
+        } catch {
+            Log.error("fts open failed: \(error.localizedDescription)")
+            return
+        }
+        let db = opened
         var tables: [String] = []
         if let rows = try? db.query("SELECT name FROM sqlite_master WHERE type='table'") {
             for row in rows {

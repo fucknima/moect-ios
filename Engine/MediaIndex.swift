@@ -94,6 +94,9 @@ final class StickerResolver {
                 if lower == "weapp" || lower == "sandbox" || lower == "videocache" || lower == "audiocache" { continue }
                 walk(path, depth: depth + 1, maxDepth: maxDepth, map: &map)
             } else {
+                let ext = (lower as NSString).pathExtension
+                let allowed = ext.isEmpty || ["pic", "gif", "wxgf", "png", "jpg", "jpeg", "webp", "heic"].contains(ext)
+                guard allowed else { continue }
                 let base = lower.split(separator: ".").first.map(String.init) ?? lower
                 guard base.count == 32, base.allSatisfy({ $0.isHexDigit }) else { continue }
                 if map[base] == nil { map[base] = path }
@@ -257,53 +260,28 @@ final class AvatarResolver {
         collectHeadDirs(privateRoot, depth: 0)
 
         var scanned = Set<String>()
+        var dirCounts: [(String, Int)] = []
         for dir in dirs where !scanned.contains(dir) {
             scanned.insert(dir)
             guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            var added = 0
             for entry in entries {
                 let lower = entry.lowercased()
+                let ext = (lower as NSString).pathExtension
+                let allowed = ext.isEmpty || ["pic", "jpg", "jpeg", "png", "webp", "heic"].contains(ext)
+                guard allowed else { continue }
                 let base = lower.split(separator: ".").first.map(String.init) ?? lower
                 guard base.count == 32, base.allSatisfy({ $0.isHexDigit }) else { continue }
                 let p = PathTool.join(dir, entry)
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: p, isDirectory: &isDir), !isDir.boolValue,
                       PathTool.fileSize(p) > 0 else { continue }
-                if map[base] == nil { map[base] = p }
+                if map[base] == nil { map[base] = p; added += 1 }
             }
+            if added > 0 { dirCounts.append((dir, added)) }
         }
-
-        // Generic sweep: any file named by a 32-hex hash under the share tree
-        // or Library/WechatPrivate, whatever directory WeChat put it in.
-        func sweep(_ dir: String, depth: Int, maxDepth: Int, limit: inout Int) {
-            guard depth <= maxDepth, limit > 0 else { return }
-            guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return }
-            for entry in entries {
-                guard limit > 0 else { return }
-                let lower = entry.lowercased()
-                let p = PathTool.join(dir, entry)
-                var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: p, isDirectory: &isDir) else { continue }
-                if isDir.boolValue {
-                    if lower == "weapp" || lower == "sandbox" || lower == "img" || lower == "audio"
-                        || lower == "video" || lower == "opendata" || lower == "db" || lower == "fts" {
-                        continue
-                    }
-                    if depth < maxDepth { sweep(p, depth: depth + 1, maxDepth: maxDepth, limit: &limit) }
-                } else {
-                    let base = lower.split(separator: ".").first.map(String.init) ?? lower
-                    if base.count == 32, base.allSatisfy({ $0.isHexDigit }), map[base] == nil {
-                        map[base] = p
-                        limit -= 1
-                    }
-                }
-            }
-        }
-        if map.count < 6000 {
-            var limit = 6000
-            for root in shareRoots {
-                sweep(root, depth: 0, maxDepth: 3, limit: &limit)
-            }
-            if map.count < 6000 { sweep(privateRoot, depth: 0, maxDepth: 3, limit: &limit) }
+        for (dir, count) in dirCounts.prefix(6) {
+            Log.info("avatar dir \(PathTool.short(dir)): \(count)")
         }
         func describe(_ dir: String, _ label: String) {
             var isDir: ObjCBool = false
