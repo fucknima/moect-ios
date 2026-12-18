@@ -2,8 +2,9 @@
 //  ZipWriter.swift
 //  Moect
 //
-//  Store-only ZIP writer (method 0). Files are streamed in 1 MB chunks so
-//  large videos don't have to fit in memory. UTF-8 names (flag 0x0800).
+//  Store-only ZIP writer (method 0) with ZIP64 for large archives. Files are
+//  streamed in 4 MB chunks so large videos don't have to fit in memory.
+//  UTF-8 names (flag 0x0800).
 //
 
 import Foundation
@@ -17,7 +18,7 @@ enum ZipError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .cannotCreate(let name): return "无法创建压缩包：\(name)"
-        case .tooLarge(let name): return "文件超过 4GB，无法写入 ZIP：\(name)"
+        case .tooLarge(let name): return "文件过大，无法写入 ZIP：\(name)"
         case .tooManyEntries: return "文件数量超过 ZIP 上限。"
         case .readFailed(let name): return "读取文件失败：\(name)"
         }
@@ -28,8 +29,8 @@ final class ZipWriter {
     private struct Entry {
         let nameData: Data
         let crc: UInt32
-        let size: UInt32
-        let offset: UInt32
+        let size: UInt64
+        let offset: UInt64
         let dosTime: UInt16
         let dosDate: UInt16
     }
@@ -59,22 +60,19 @@ final class ZipWriter {
     }
 
     func addData(_ data: Data, name: String) throws {
-        guard data.count <= Int(UInt32.max) else { throw ZipError.tooLarge(name) }
         let (time, date) = dosDateTime(Date())
         let crc = CRC32.checksum(data)
         let nameData = Data(name.utf8)
         let startOffset = offset
-        try writeLocalHeader(nameData: nameData, crc: crc, size: UInt32(data.count), time: time, date: date)
+        try writeLocalHeader(nameData: nameData, crc: crc, size: UInt64(data.count), time: time, date: date)
         try write(data)
-        entries.append(Entry(nameData: nameData, crc: crc, size: UInt32(data.count),
-                             offset: UInt32(truncatingIfNeeded: startOffset),
-                             dosTime: time, dosDate: date))
+        entries.append(Entry(nameData: nameData, crc: crc, size: UInt64(data.count),
+                             offset: startOffset, dosTime: time, dosDate: date))
     }
 
     func addFile(at path: String, name: String) throws {
         let attributes = try? FileManager.default.attributesOfItem(atPath: path)
         let size = (attributes?[.size] as? NSNumber)?.uint64Value ?? 0
-        guard size <= UInt64(UInt32.max) else { throw ZipError.tooLarge(name) }
         guard let reader = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else {
             throw ZipError.readFailed(name)
         }
@@ -82,85 +80,154 @@ final class ZipWriter {
 
         let chunkSize = 4 << 20
         var crc: UInt32 = 0xFFFFFFFF
+        var readBytes: UInt64 = 0
         while true {
             let chunk = try? reader.read(upToCount: chunkSize)
             guard let chunk, !chunk.isEmpty else { break }
+            readBytes += UInt64(chunk.count)
             crc = chunk.withUnsafeBytes { raw in
                 MoectCRC32(crc, raw.bindMemory(to: UInt8.self).baseAddress, chunk.count)
             }
         }
         crc ^= 0xFFFFFFFF
         try? reader.seek(toOffset: 0)
+        let finalSize = max(size, readBytes)
 
         let (time, date) = dosDateTime((attributes?[.modificationDate] as? Date) ?? Date())
         let nameData = Data(name.utf8)
         let startOffset = offset
-        try writeLocalHeader(nameData: nameData, crc: crc, size: UInt32(size), time: time, date: date)
+        try writeLocalHeader(nameData: nameData, crc: crc, size: finalSize, time: time, date: date)
+        var written: UInt64 = 0
         while true {
             let chunk = try? reader.read(upToCount: chunkSize)
             guard let chunk, !chunk.isEmpty else { break }
             try write(chunk)
+            written += UInt64(chunk.count)
         }
-        entries.append(Entry(nameData: nameData, crc: crc, size: UInt32(size),
-                             offset: UInt32(truncatingIfNeeded: startOffset),
-                             dosTime: time, dosDate: date))
+        if written < finalSize {
+            // Sparse/padded file whose stat size was larger: pad with zeros so
+            // the central directory sizes match the local header.
+            var remaining = finalSize - written
+            let zeros = Data(count: 64 * 1024)
+            while remaining > 0 {
+                let n = min(UInt64(zeros.count), remaining)
+                try write(zeros.prefix(Int(n)))
+                remaining -= n
+            }
+        }
+        entries.append(Entry(nameData: nameData, crc: crc, size: finalSize,
+                             offset: startOffset, dosTime: time, dosDate: date))
     }
 
     func finish() throws {
         guard !finished else { return }
         finished = true
-        if entries.count > 0xFFFF { throw ZipError.tooManyEntries }
         let centralStart = offset
         for entry in entries {
-            var data = Data()
-            data.appendLE(UInt32(0x02014b50))
-            data.appendLE(UInt16(20))
-            data.appendLE(UInt16(20))
-            data.appendLE(UInt16(0x0800))
-            data.appendLE(UInt16(0))
-            data.appendLE(entry.dosTime)
-            data.appendLE(entry.dosDate)
-            data.appendLE(entry.crc)
-            data.appendLE(entry.size)
-            data.appendLE(entry.size)
-            data.appendLE(UInt16(entry.nameData.count))
-            data.appendLE(UInt16(0))
-            data.appendLE(UInt16(0))
-            data.appendLE(UInt16(0))
-            data.appendLE(UInt16(0))
-            data.appendLE(UInt32(0))
-            data.appendLE(entry.offset)
-            data.append(entry.nameData)
-            try write(data)
+            try writeCentralRecord(entry)
         }
         let centralSize = offset - centralStart
+        let count = UInt64(entries.count)
+        let needZip64 = entries.count > 0xFFFF || centralSize > 0xFFFFFFFF || centralStart > 0xFFFFFFFF
+
+        if needZip64 {
+            let eocd64Offset = offset
+            var z = Data()
+            z.appendLE(UInt32(0x06064b50))
+            z.appendLE(UInt64(44))
+            z.appendLE(UInt16(45))
+            z.appendLE(UInt16(45))
+            z.appendLE(UInt32(0))
+            z.appendLE(UInt32(0))
+            z.appendLE(count)
+            z.appendLE(count)
+            z.appendLE(centralSize)
+            z.appendLE(centralStart)
+            try write(z)
+
+            var loc = Data()
+            loc.appendLE(UInt32(0x07064b50))
+            loc.appendLE(UInt32(0))
+            loc.appendLE(eocd64Offset)
+            loc.appendLE(UInt32(1))
+            try write(loc)
+        }
+
         var end = Data()
         end.appendLE(UInt32(0x06054b50))
         end.appendLE(UInt16(0))
         end.appendLE(UInt16(0))
-        end.appendLE(UInt16(entries.count))
-        end.appendLE(UInt16(entries.count))
-        end.appendLE(UInt32(truncatingIfNeeded: centralSize))
-        end.appendLE(UInt32(truncatingIfNeeded: centralStart))
+        end.appendLE(entries.count > 0xFFFF ? 0xFFFF : UInt16(entries.count))
+        end.appendLE(entries.count > 0xFFFF ? 0xFFFF : UInt16(entries.count))
+        end.appendLE(centralSize > 0xFFFFFFFF ? 0xFFFFFFFF : UInt32(centralSize))
+        end.appendLE(centralStart > 0xFFFFFFFF ? 0xFFFFFFFF : UInt32(centralStart))
         end.appendLE(UInt16(0))
         try write(end)
         try handle.close()
     }
 
-    private func writeLocalHeader(nameData: Data, crc: UInt32, size: UInt32, time: UInt16, date: UInt16) throws {
+    private func writeCentralRecord(_ entry: Entry) throws {
+        let needSize = entry.size > 0xFFFFFFFF
+        let needOffset = entry.offset > 0xFFFFFFFF
+        let needZip64 = needSize || needOffset
+        var extra = Data()
+        if needZip64 {
+            extra.appendLE(UInt16(0x0001))
+            extra.appendLE(UInt16(needSize ? (needOffset ? 24 : 16) : 8))
+            if needSize {
+                extra.appendLE(entry.size)
+                extra.appendLE(entry.size)
+            }
+            if needOffset {
+                extra.appendLE(entry.offset)
+            }
+        }
+        var data = Data()
+        data.appendLE(UInt32(0x02014b50))
+        data.appendLE(UInt16(45))
+        data.appendLE(UInt16(needZip64 ? 45 : 20))
+        data.appendLE(UInt16(0x0800))
+        data.appendLE(UInt16(0))
+        data.appendLE(entry.dosTime)
+        data.appendLE(entry.dosDate)
+        data.appendLE(entry.crc)
+        data.appendLE(needSize ? 0xFFFFFFFF : UInt32(entry.size))
+        data.appendLE(needSize ? 0xFFFFFFFF : UInt32(entry.size))
+        data.appendLE(UInt16(entry.nameData.count))
+        data.appendLE(UInt16(extra.count))
+        data.appendLE(UInt16(0))
+        data.appendLE(UInt16(0))
+        data.appendLE(UInt16(0))
+        data.appendLE(UInt32(0))
+        data.appendLE(needOffset ? 0xFFFFFFFF : UInt32(entry.offset))
+        data.append(entry.nameData)
+        data.append(extra)
+        try write(data)
+    }
+
+    private func writeLocalHeader(nameData: Data, crc: UInt32, size: UInt64, time: UInt16, date: UInt16) throws {
+        let needZip64 = size > 0xFFFFFFFF
+        var extra = Data()
+        if needZip64 {
+            extra.appendLE(UInt16(0x0001))
+            extra.appendLE(UInt16(16))
+            extra.appendLE(size)
+            extra.appendLE(size)
+        }
         var header = Data()
         header.appendLE(UInt32(0x04034b50))
-        header.appendLE(UInt16(20))
+        header.appendLE(UInt16(needZip64 ? 45 : 20))
         header.appendLE(UInt16(0x0800))
         header.appendLE(UInt16(0))
         header.appendLE(time)
         header.appendLE(date)
         header.appendLE(crc)
-        header.appendLE(size)
-        header.appendLE(size)
+        header.appendLE(needZip64 ? 0xFFFFFFFF : UInt32(size))
+        header.appendLE(needZip64 ? 0xFFFFFFFF : UInt32(size))
         header.appendLE(UInt16(nameData.count))
-        header.appendLE(UInt16(0))
+        header.appendLE(UInt16(extra.count))
         header.append(nameData)
+        header.append(extra)
         try write(header)
     }
 
@@ -190,6 +257,11 @@ private extension Data {
     }
 
     mutating func appendLE(_ value: UInt32) {
+        var v = value.littleEndian
+        Swift.withUnsafeBytes(of: &v) { append(contentsOf: $0) }
+    }
+
+    mutating func appendLE(_ value: UInt64) {
         var v = value.littleEndian
         Swift.withUnsafeBytes(of: &v) { append(contentsOf: $0) }
     }
