@@ -134,13 +134,24 @@ final class WXMessageDictionary {
                 if PathTool.exists(path) { candidates.append(path) }
             }
         }
+        // Last resort: look for dictionary-named files in the readable trees.
+        var searchRoots: [String] = []
+        if let containerPath {
+            searchRoots.append(PathTool.join(containerPath, "Library"))
+            searchRoots.append(PathTool.join(containerPath, "Documents"))
+        }
+        if let shareRoot { searchRoots.append(shareRoot) }
+        candidates.append(contentsOf: findDictionaryFiles(under: searchRoots))
 
         var installed: [UInt32: Data] = [:]
         var seen = Set<String>()
         for path in candidates where !seen.contains(path) {
             seen.insert(path)
-            guard let raw = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else {
-                problems.append("读取失败 \(PathTool.name(of: path))")
+            let raw: Data
+            do {
+                raw = try Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
+            } catch {
+                problems.append("读取失败 \(PathTool.name(of: path))：\(error.localizedDescription)")
                 continue
             }
             Log.info("msgdict: candidate \(PathTool.name(of: path)) bytes=\(raw.count)")
@@ -255,6 +266,34 @@ final class WXMessageDictionary {
     }
 
     // MARK: - Bundle discovery
+
+    private func findDictionaryFiles(under roots: [String]) -> [String] {
+        let fm = FileManager.default
+        var results: [String] = []
+        let skip: Set<String> = ["img", "audio", "video", "opendata", "stickers", "emoticon",
+                                 "emoticon1", "emoji", "weapp", "sandbox", "snapshots", "exports",
+                                 "tmp", "db", "fts", "session", "message", "backup"]
+        func walk(_ dir: String, depth: Int) {
+            guard depth <= 3, results.count < 12 else { return }
+            guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return }
+            for entry in entries {
+                guard results.count < 12 else { return }
+                let lower = entry.lowercased()
+                let p = PathTool.join(dir, entry)
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: p, isDirectory: &isDir) else { continue }
+                if isDir.boolValue {
+                    if skip.contains(lower) || lower.hasSuffix(".cache") { continue }
+                    if depth < 2 { walk(p, depth: depth + 1) }
+                } else if lower.hasSuffix(".zstd") || lower.contains("msgdict") {
+                    results.append(p)
+                }
+            }
+        }
+        for root in roots { walk(root, depth: 0) }
+        if !results.isEmpty { Log.info("msgdict: tree search found \(results.count) candidate(s)") }
+        return results
+    }
 
     private func dictionaryFileNames(inApp appPath: String) -> [String] {
         let names = ["MsgDict.zstd", "BrandDict.zstd", "BrandExtDict.zstd",
@@ -375,12 +414,26 @@ final class WXMessageDictionary {
                         problems.append("WeChat.app inode 授权失败：\(detail)")
                     }
                 }
+                var bundleIDOK = true
                 if readable, let plistData = try? Data(contentsOf: URL(fileURLWithPath: infoPath)),
                    let object = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil),
                    let plist = object as? [String: Any],
-                   let bundleID = plist["CFBundleIdentifier"] as? String,
-                   bundleID == WeChatLocator.wechatBundleID {
-                    results.append(contentsOf: dictionaryFileNames(inApp: bundlePath))
+                   let bundleID = plist["CFBundleIdentifier"] as? String {
+                    bundleIDOK = (bundleID == WeChatLocator.wechatBundleID)
+                    Log.info("msgdict: LS bundle id=\(bundleID) readable=\(readable)")
+                } else {
+                    Log.info("msgdict: LS bundle Info.plist readable=\(readable)")
+                }
+                if bundleIDOK {
+                    let found = dictionaryFileNames(inApp: bundlePath)
+                    if found.isEmpty {
+                        // Even if the directory is not listable, try the known names.
+                        for name in ["MsgDict.zstd", "BrandDict.zstd", "NewBrandDict.zstd"] {
+                            results.append(PathTool.join(bundlePath, name))
+                        }
+                    } else {
+                        results.append(contentsOf: found)
+                    }
                 }
             } else if problems.isEmpty {
                 problems.append("bundle 中没有 WeChat.app/MsgDict.zstd")

@@ -27,7 +27,7 @@
 - **会话列表**：读取 `session/session.db` 的 `SessionAbstract`（UsrName、时间、未读）并与 `MM.sqlite` 的 `Chat_<md5>` 表合并；回退解析 `session/data` 的 protobuf 单元格数据；孤儿表也能按联系人 hash 找回。显示头像、名称、最后消息、时间、条数、未读数，支持会话搜索与多选。
 - **联系人解析**：`WCDB_Contact.sqlite` / `MM.sqlite` 的 `Friend` 表，解析 `dbContactRemark`（备注 / 昵称 / 微信号）、`dbContactChatRoom`（群成员 XML）、`dbContactHeadImage`（头像 URL）。
 - **消息查看**：气泡视图，按时间分隔；群聊显示发送者。进入会话后自动定位到底部。支持文本、图片（本地 `Img/<hash>/<id>.pic*`；新版微信的 `wxgf` HEVC 容器用 VideoToolbox 解码，解不出时依次回退 `.pic_thum` / OpenData 缩略图）、语音（`Audio/<hash>/<id>.aud`，SILK v3 解码成 WAV 后点击播放，显示时长）、视频（缩略图 + 路径）、动画表情（按消息 XML 里的 md5 在 `Library/WechatPrivate` 里找本机表情文件，支持 GIF / wxgf 首帧）、位置、名片、链接、文件（显示文件名/大小，本地有附件时点按预览分享）、音乐、小程序、视频号、引用消息、合并转发、红包、转账、音视频通话、系统消息。
-- **WCDB 压缩消息**：新版 iOS 微信把长文本、文件/链接/表情等 XML、部分语音 XML 存成 zstd 帧（`WCDB_CT_Message`，字典模式 id 5）。应用会先用内置 zstd 解码无字典帧；带字典的帧需要微信的 `MsgDict.zstd`：自动通过 hotd0g 从 `WeChat.app` 读取并解包（AES-256-CBC + zstd），读不到时可在「设置 → 消息压缩字典」手动导入从微信 IPA 里取出的 `Payload/WeChat.app/MsgDict.zstd`。字典缺失时会显示占位提示而不是空白气泡。
+- **WCDB 压缩消息**：新版 iOS 微信把长文本、文件/链接/表情等 XML、部分语音 XML 存成 zstd 帧（字典模式 id 5）。应用内置 zstd 解码器，并会尝试通过 hotd0g 从 `WeChat.app` 自动找 `MsgDict.zstd` 解包（AES-256-CBC + zstd）；hotd0g 的可达范围只有 `/private/var/mobile/{Containers,Media,Library}`，`WeChat.app` 在 `/private/var/containers/Bundle/Application`，通常读不到，这时需要在「设置 → 消息压缩字典」手动导入从微信 IPA 解压出的 `Payload/WeChat.app/MsgDict.zstd`（导入一次即可，解包后的字典存在应用 Documents/Moect/dicts）。字典缺失时：长文本会尝试从微信搜索索引 `fts/fts_message.db`（`fts5_message_table_*_content`）回填原文；其余压缩消息显示占位提示而不是空白气泡。
 - **消息搜索**：当前会话按关键词 LIKE 查询整段历史。
 - **导出**：
   - HTML 离线归档：`index.html` 会话目录（可搜索）+ 每会话一页（气泡、头像、图片、语音/视频文件链接、消息搜索、起止日期筛选、点击图片放大）。
@@ -96,7 +96,8 @@ hotd0g 的原理：构造一个 File Provider identifier（`fp:/<carrier blob>/<
 - 导出在应用前台进行（任务页保持打开最稳妥）；被系统中断的任务会标记失败，可重新导出。
 - 微信版本更新可能改变表结构；解析器对缺失列做了回退，但新结构可能需要适配。
 - 新版 iOS 微信把部分图片存成 `wxgf` 容器（微信私有的 HEVC 图片封装）。应用会用系统 VideoToolbox 解出最大分区的首帧；若不是 `wxgf`、或解码失败，会回退显示缩略图，并在诊断日志写一行 `image not decodable: <file> magic=…`，方便确认新的图片格式。
-- 带字典的 zstd 消息解码失败时，诊断日志写 `body decode failed: ct=… bytes=… dictID=… dictLoaded=…`；字典导入/自动读取过程写 `msgdict: …` 日志，便于确认是否拿到了 `MsgDict.zstd`。
+- 带字典的 zstd 消息解码失败时，诊断日志写 `body decode failed: ct=… bytes=… dictID=… dictLoaded=…`；字典导入/自动读取过程写 `msgdict: …` 日志；搜索索引回填写 `fts snapshot: …` / `fts ready: …` / `fts fallback: type=… head=…`，便于确认是否拿到了字典或索引原文。
+- 字典文件 `MsgDict.zstd` 在微信官方 IPA 的 `Payload/WeChat.app/` 根目录；在电脑或签名工具里导出微信 IPA、解压取出该文件，传到手机的「文件」App 后，在 Moect 设置里导入即可。
 - 新版 iOS 微信把 `Chat_<md5>` 表分片到 `DB/message_1.sqlite`、`message_2.sqlite`…（`MM.sqlite` 里可能一张也没有）。应用会快照 `DB` 下的 `MM.sqlite` 与全部 `message_<数字>.sqlite`（含 `-wal`/`-shm`），同一会话跨分片按 (CreateTime, MesLocalID) 合并后查看、搜索、导出。
 
 ## 目录

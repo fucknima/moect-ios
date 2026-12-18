@@ -271,6 +271,60 @@ final class AvatarResolver {
                 if map[base] == nil { map[base] = p }
             }
         }
+
+        // Generic sweep: any file named by a 32-hex hash under the share tree
+        // or Library/WechatPrivate, whatever directory WeChat put it in.
+        func sweep(_ dir: String, depth: Int, maxDepth: Int, limit: inout Int) {
+            guard depth <= maxDepth, limit > 0 else { return }
+            guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return }
+            for entry in entries {
+                guard limit > 0 else { return }
+                let lower = entry.lowercased()
+                let p = PathTool.join(dir, entry)
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: p, isDirectory: &isDir) else { continue }
+                if isDir.boolValue {
+                    if lower == "weapp" || lower == "sandbox" || lower == "img" || lower == "audio"
+                        || lower == "video" || lower == "opendata" || lower == "db" || lower == "fts" {
+                        continue
+                    }
+                    if depth < maxDepth { sweep(p, depth: depth + 1, maxDepth: maxDepth, limit: &limit) }
+                } else {
+                    let base = lower.split(separator: ".").first.map(String.init) ?? lower
+                    if base.count == 32, base.allSatisfy({ $0.isHexDigit }), map[base] == nil {
+                        map[base] = p
+                        limit -= 1
+                    }
+                }
+            }
+        }
+        if map.count < 6000 {
+            var limit = 6000
+            for root in shareRoots {
+                sweep(root, depth: 0, maxDepth: 3, limit: &limit)
+            }
+            if map.count < 6000 { sweep(privateRoot, depth: 0, maxDepth: 3, limit: &limit) }
+        }
+        func describe(_ dir: String, _ label: String) {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else {
+                Log.info("avatar diag \(label): missing")
+                return
+            }
+            do {
+                let list = try fm.contentsOfDirectory(atPath: dir)
+                let sample = list.prefix(16).joined(separator: ",")
+                Log.info("avatar diag \(label): \(list.count) [\(sample)]")
+            } catch {
+                Log.info("avatar diag \(label): list error \(error.localizedDescription)")
+            }
+        }
+        if let shareRoot {
+            describe(shareRoot, "share")
+            describe(PathTool.join(shareRoot, accountHash), "share/<account>")
+            describe(PathTool.join(shareRoot, accountHash + "/session"), "share/<account>/session")
+        }
+        describe(PathTool.join(privateRoot, accountHash), "WechatPrivate/<account>")
         return map
     }
 

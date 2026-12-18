@@ -45,6 +45,14 @@ final class WeChatAccountStore {
     private(set) var chatTables: Set<String> = []            // hashes with Chat_ tables
     private var messageSelectCache: [String: MessageColumnSet] = [:]
     private var shardCache: [String: [SQLiteDB]] = [:]
+    private var ftsDB: SQLiteDB?
+    private var ftsLoaded = false
+    private var ftsTables: [String] = []
+    private var ftsUserIDs: [String: Int64] = [:]
+    private var ftsCache: [String: String] = [:]
+    private var ftsMisses = Set<String>()
+    private let ftsLock = NSLock()
+    private var ftsLogs = 0
 
     init(account: WeChatAccount, shareRoot: String?) {
         self.account = account
@@ -71,6 +79,13 @@ final class WeChatAccountStore {
         sessionDB?.close()
         contactDB = nil
         sessionDB = nil
+        ftsDB?.close()
+        ftsDB = nil
+        ftsLoaded = false
+        ftsTables = []
+        ftsUserIDs = [:]
+        ftsCache = [:]
+        ftsMisses = []
         try? FileManager.default.removeItem(atPath: snapshotDir)
     }
 
@@ -273,7 +288,23 @@ final class WeChatAccountStore {
             try copy(sessionPath, to: "session/session.db")
             try copy(sessionPath + "-wal", to: "session/session.db-wal")
         }
+
+        // Without the WCDB zstd dictionary, the client's search index is the
+        // only place a compressed body's text may survive in the clear.
+        if WXMessageDictionary.shared.dictionary() == nil {
+            let ftsRoot = PathTool.join(account.documentsPath, "fts")
+            let ftsPath = PathTool.join(ftsRoot, "fts_message.db")
+            if PathTool.exists(ftsPath) {
+                Log.info("fts snapshot: bytes=\(PathTool.fileSize(ftsPath))")
+                try? copy(ftsPath, to: "fts/fts_message.db")
+                try? copy(ftsPath + "-wal", to: "fts/fts_message.db-wal")
+                try? copy(ftsPath + "-shm", to: "fts/fts_message.db-shm")
+            } else {
+                Log.info("fts snapshot: no fts_message.db")
+            }
+        }
     }
+
 
     // MARK: - Contacts
 
@@ -501,9 +532,15 @@ final class WeChatAccountStore {
             let unix = lastRow[0].intValue ?? 0
             if unix > 0 { lastTime = Date(timeIntervalSince1970: TimeInterval(unix)) }
             let des = Int(lastRow[1].intValue ?? 0)
-            let raw = MessageBodyDecoder.decode(lastRow[2]).text
+            let decodedLast = MessageBodyDecoder.decode(lastRow[2])
             let type = Int(lastRow[3].intValue ?? 0)
             let msgId = lastRow[4].intValue ?? 0
+            var raw = decodedLast.text
+            if decodedLast.failed {
+                if let fts = ftsText(hash: hash, localId: msgId, created: unix), !fts.isEmpty {
+                    raw = fts
+                }
+            }
             lastText = previewText(raw: raw, type: type, des: des, isGroup: isGroup,
                                    hash: hash, messageId: msgId, members: members)
         }
@@ -785,7 +822,19 @@ final class WeChatAccountStore {
         let type = Int(row[3].intValue ?? 0)
         let des = Int(row[4].intValue ?? 0)
         let compressionType: Int? = row.count >= 7 ? Int(row[6].intValue ?? 0) : nil
-        let decodedBody = MessageBodyDecoder.decode(row[5], compressionType: compressionType)
+        var decodedBody = MessageBodyDecoder.decode(row[5], compressionType: compressionType)
+        if decodedBody.failed {
+            if let fts = ftsText(hash: session.hash, localId: localId, created: unix), !fts.isEmpty {
+                ftsLock.lock()
+                let shouldLog = ftsLogs < 8
+                if shouldLog { ftsLogs += 1 }
+                ftsLock.unlock()
+                if shouldLog {
+                    Log.info("fts fallback: type=\(type) bytes=\(fts.count) head=\(fts.prefix(140))")
+                }
+                decodedBody = MessageBodyDecoder.Decoded(text: fts, compressed: true, failed: false, dictID: decodedBody.dictID)
+            }
+        }
         let raw = decodedBody.text
 
         var body = raw
@@ -845,6 +894,92 @@ final class WeChatAccountStore {
         if prefix.rangeOfCharacter(from: .whitespacesAndNewlines) != nil { return nil }
         let rest = String(content[range.upperBound...])
         return (sender: prefix, marker: ":\n", rest: rest)
+    }
+
+    // MARK: - Search index fallback (compressed bodies)
+
+    private func loadFTSIfNeeded() {
+        ftsLock.lock()
+        if ftsLoaded {
+            ftsLock.unlock()
+            return
+        }
+        ftsLoaded = true
+        ftsLock.unlock()
+
+        let path = PathTool.join(snapshotDir, "fts/fts_message.db")
+        guard PathTool.exists(path), let db = try? SQLiteDB(path: path, readonly: false) else { return }
+        var tables: [String] = []
+        if let rows = try? db.query("SELECT name FROM sqlite_master WHERE type='table'") {
+            for row in rows {
+                guard let name = row.first?.stringValue else { continue }
+                if name.hasPrefix("fts5_message_table_") && name.hasSuffix("_content") {
+                    tables.append(name)
+                }
+            }
+        }
+        var users: [String: Int64] = [:]
+        if db.hasTable("fts_username_id"), let rows = try? db.query("SELECT usernameid, UsrName FROM fts_username_id") {
+            for row in rows {
+                guard let uid = row.first?.intValue,
+                      row.count > 1,
+                      let usr = row[1].stringValue,
+                      !usr.isEmpty else { continue }
+                users[md5Hex(usr)] = uid
+            }
+        }
+        ftsLock.lock()
+        ftsDB = db
+        ftsTables = tables
+        ftsUserIDs = users
+        ftsLock.unlock()
+        if tables.isEmpty {
+            let names = (try? db.query("SELECT name FROM sqlite_master WHERE type='table'"))?
+                .compactMap { $0.first?.stringValue }.prefix(16).joined(separator: ",") ?? ""
+            Log.info("fts ready: 0 tables; names=[\(names)]")
+        } else {
+            Log.info("fts ready: tables=\(tables.count) users=\(users.count)")
+        }
+    }
+
+    private func ftsText(hash: String, localId: Int64, created: Int64) -> String? {
+        let key = "\(hash)|\(localId)|\(created)"
+        ftsLock.lock()
+        if let cached = ftsCache[key] {
+            ftsLock.unlock()
+            return cached
+        }
+        if ftsMisses.contains(key) {
+            ftsLock.unlock()
+            return nil
+        }
+        ftsLock.unlock()
+
+        loadFTSIfNeeded()
+        ftsLock.lock()
+        let db = ftsDB
+        let tables = ftsTables
+        let userID = ftsUserIDs[hash]
+        ftsLock.unlock()
+        guard let db, let userID, !tables.isEmpty else {
+            ftsLock.lock(); ftsMisses.insert(key); ftsLock.unlock()
+            return nil
+        }
+
+        var found: String?
+        for table in tables {
+            if let rows = try? db.query("SELECT c0 FROM \"\(table)\" WHERE c1 = ? AND c2 = ? AND c5 = ? LIMIT 1",
+                                        [.integer(created), .integer(localId), .integer(userID)]),
+               let value = rows.first?.first?.stringValue,
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                found = value
+                break
+            }
+        }
+        ftsLock.lock()
+        if let found { ftsCache[key] = found } else { ftsMisses.insert(key) }
+        ftsLock.unlock()
+        return found
     }
 
     // MARK: - Avatars

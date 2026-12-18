@@ -794,6 +794,15 @@ static id WCHCallClass0(Class cls, NSString *name) {
     return fn((id)cls, sel);
 }
 
+static id WCHCallClass1(Class cls, NSString *name, id arg) {
+    SEL sel = NSSelectorFromString(name);
+    Method method = class_getClassMethod(cls, sel);
+    if (!method) return nil;
+    IMP imp = method_getImplementation(method);
+    id (*fn)(id, SEL, id) = (id (*)(id, SEL, id))imp;
+    return fn((id)cls, sel, arg);
+}
+
 static id WCHCall0(id obj, NSString *name) {
     SEL sel = NSSelectorFromString(name);
     if (![obj respondsToSelector:sel]) return nil;
@@ -814,18 +823,36 @@ static id WCHCall1(id obj, NSString *name, id arg) {
 
 /// WeChat.app bundle path via LSApplicationWorkspace (private API, guarded).
 NSString *WCHWeChatBundlePath(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/LSKit.framework/LSKit", RTLD_LAZY);
+    });
+
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
-    if (!workspaceClass) return nil;
-    id workspace = WCHCallClass0(workspaceClass, @"defaultWorkspace");
-    if (!workspace) return nil;
-    id url = WCHCall1(workspace, @"URLForApplicationWithBundleIdentifier:", @"com.tencent.xin");
-    if ([url isKindOfClass:[NSURL class]]) return [(NSURL *)url path];
-    id proxy = WCHCall1(workspace, @"applicationProxyForIdentifier:", @"com.tencent.xin");
-    if (!proxy) proxy = WCHCall1(workspace, @"applicationInfoForApplicationIdentifier:", @"com.tencent.xin");
-    if (proxy) {
-        id value = WCHCall0(proxy, @"bundleURL");
-        if ([value isKindOfClass:[NSURL class]]) return [(NSURL *)value path];
-        if ([value isKindOfClass:[NSString class]]) return (NSString *)value;
+    if (workspaceClass) {
+        id workspace = WCHCallClass0(workspaceClass, @"defaultWorkspace");
+        if (workspace) {
+            id url = WCHCall1(workspace, @"URLForApplicationWithBundleIdentifier:", @"com.tencent.xin");
+            if ([url isKindOfClass:[NSURL class]]) return [(NSURL *)url path];
+            id proxy = WCHCall1(workspace, @"applicationProxyForIdentifier:", @"com.tencent.xin");
+            if (!proxy) proxy = WCHCall1(workspace, @"applicationInfoForApplicationIdentifier:", @"com.tencent.xin");
+            if (proxy) {
+                id value = WCHCall0(proxy, @"bundleURL");
+                if ([value isKindOfClass:[NSURL class]]) return [(NSURL *)value path];
+                if ([value isKindOfClass:[NSString class]]) return (NSString *)value;
+            }
+        }
+    }
+    Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+    if (proxyClass) {
+        id proxy = WCHCallClass1(proxyClass, @"applicationProxyForIdentifier:", @"com.tencent.xin");
+        if (proxy) {
+            id value = WCHCall0(proxy, @"bundleURL");
+            if ([value isKindOfClass:[NSURL class]]) return [(NSURL *)value path];
+            if ([value isKindOfClass:[NSString class]]) return (NSString *)value;
+        }
     }
     return nil;
 }
